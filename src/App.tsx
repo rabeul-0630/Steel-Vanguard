@@ -106,7 +106,7 @@ const DIFFICULTY_KEYS: SurvivalDifficulty[] = ['easy', 'normal', 'hard'];
 
 const PVP_SUBMODE_KEYS: Record<
   PvpSubMode,
-  { nameKey: string; badgeKey: string; descKey: string; isWip?: boolean }
+  { nameKey: string; badgeKey: string; descKey: string }
 > = {
   tdm: {
     nameKey: 'mode_tdm_full',
@@ -117,7 +117,11 @@ const PVP_SUBMODE_KEYS: Record<
     nameKey: 'mode_domination_full',
     badgeKey: 'mode_domination_badge',
     descKey: 'mode_domination_desc',
-    isWip: true,
+  },
+  assault: {
+    nameKey: 'mode_assault_full',
+    badgeKey: 'mode_assault_badge',
+    descKey: 'mode_assault_desc',
   },
 };
 
@@ -279,6 +283,7 @@ export default function App() {
     dominationZones: [],
     isDominationLockdown: false,
     dominationLockdownBannerTimer: 0,
+    assault: null,
     isBossArena: false,
     isBossZoneTransitioning: false,
     bossActive: false,
@@ -607,9 +612,14 @@ export default function App() {
       engineRef.current.beginBossIntroSequence('boss_battle');
       return;
     }
+    if (engineRef.current?.shouldUseAssaultIntroSequence()) {
+      engineRef.current.beginAssaultIntroSequence();
+      setUIState('COUNTDOWN');
+      return;
+    }
     engineRef.current?.beginMatchCountdown();
     runMatchStartCountdownTimers();
-  }, [clearCountdownTimers, runMatchStartCountdownTimers]);
+  }, [clearCountdownTimers, runMatchStartCountdownTimers, setUIState]);
 
   /**
    * [Phase 87 Requirement 3] Immediate Redeploy from Result Screen with identical mode/map/faction
@@ -635,7 +645,21 @@ export default function App() {
         setTelemetry(data);
       },
       (engineNextState) => {
+        const prevState = gameStateRef.current;
         setUIState(engineNextState);
+        if (
+          engineNextState === 'PLAYING' &&
+          (prevState === 'COUNTDOWN' || prevState === 'SWAP_MENU') &&
+          engine.shouldUseAssaultIntroSequence()
+        ) {
+          clearCountdownTimers();
+          setCountdownAnimKey((k) => k + 1);
+          setShowStartBanner(true);
+          const tHideStart = window.setTimeout(() => {
+            setShowStartBanner(false);
+          }, 750);
+          countdownTimersRef.current.push(tHideStart);
+        }
       },
       (origin) => {
         handlePostBossIntroCountdown(origin);
@@ -656,6 +680,27 @@ export default function App() {
         if (code === 'Space') {
           e.preventDefault();
           engine.skipBossIntroCutscene();
+        }
+        return;
+      }
+
+      // [Phase 100-B2] During Assault 4.5s Tactical Intro:
+      // - SPACE immediately transitions to cockpit view while countdown continues fairly.
+      // - B opens pre-launch loadout swap menu (SWAP_MENU) without breaking match fairness.
+      if (current === 'COUNTDOWN' && engine.isCustomIntroActive()) {
+        if (code === 'Space') {
+          e.preventDefault();
+          engine.skipCustomIntroCamera();
+          return;
+        }
+        if (code === 'KeyB') {
+          e.preventDefault();
+          if (engine.canOpenSwapMenu()) {
+            setUIState('SWAP_MENU');
+          } else {
+            triggerSwapLockFeedback();
+          }
+          return;
         }
         return;
       }
@@ -705,7 +750,7 @@ export default function App() {
         }
         if (current === 'SWAP_MENU') {
           e.preventDefault();
-          setUIState('PLAYING');
+          setUIState(engine.isCustomIntroActive() ? 'COUNTDOWN' : 'PLAYING');
           return;
         }
       }
@@ -732,7 +777,7 @@ export default function App() {
         }
         if (current === 'SWAP_MENU') {
           e.preventDefault();
-          setUIState('PLAYING');
+          setUIState(engine.isCustomIntroActive() ? 'COUNTDOWN' : 'PLAYING');
           return;
         }
         if (current === 'PAUSED') {
@@ -1054,7 +1099,7 @@ export default function App() {
                   </div>
 
                   <div className="flex flex-col gap-2.5">
-                    {(['tdm', 'domination'] as PvpSubMode[]).map((subKey) => {
+                    {(['tdm', 'domination', 'assault'] as PvpSubMode[]).map((subKey) => {
                       const info = PVP_SUBMODE_KEYS[subKey];
                       const active = telemetry.pvpSubMode === subKey;
                       return (
@@ -1062,16 +1107,16 @@ export default function App() {
                           key={subKey}
                           type="button"
                           onClick={() => engineRef.current?.setPvpSubMode(subKey)}
-                          className={`w-full px-4 py-4 rounded border-2 flex items-center justify-between transition-all cursor-pointer ${
+                          className={`w-full px-4 py-3.5 rounded border-2 flex items-center justify-between gap-2 transition-all cursor-pointer ${
                             active
                               ? 'bg-sky-950/85 border-sky-400 text-white shadow-[0_0_16px_rgba(56,189,248,0.32)]'
                               : 'bg-[#070b12]/90 border-slate-800 text-slate-300 hover:border-slate-600'
                           }`}
                         >
-                          <span className="font-display text-[clamp(0.88rem,1.02vw,1.1rem)] font-extrabold tracking-wide">
+                          <span className="font-display text-[clamp(0.84rem,0.98vw,1.06rem)] font-extrabold tracking-wide text-left">
                             {t(info.nameKey)}
                           </span>
-                          <span className="text-[clamp(0.62rem,0.72vw,0.78rem)] font-mono-tabular text-sky-300 font-bold">
+                          <span className="text-[clamp(0.6rem,0.7vw,0.76rem)] font-mono-tabular text-sky-300 font-bold shrink-0">
                             {t(info.badgeKey)}
                           </span>
                         </button>
@@ -1276,8 +1321,10 @@ export default function App() {
               {t('ui_deploy')} ·{' '}
               {telemetry.majorCategory === 'pvp'
                 ? `${t('mode_pvp')} ${
-                    telemetry.pvpSubMode === 'domination'
-                      ? t('mode_domination_wip')
+                    telemetry.pvpSubMode === 'assault'
+                      ? t('mode_assault')
+                      : telemetry.pvpSubMode === 'domination'
+                      ? t('mode_domination')
                       : t('mode_tdm')
                   }`
                 : `${t('mode_pve')} ${
@@ -1541,8 +1588,10 @@ export default function App() {
                   {t('prematch_state_badge')} ({currentMapShortName} ·{' '}
                   {telemetry.majorCategory === 'pvp'
                     ? `${telemetry.tdmTeamSize}v${telemetry.tdmTeamSize} ${
-                        telemetry.pvpSubMode === 'domination'
-                          ? t('mode_domination_wip')
+                        telemetry.pvpSubMode === 'assault'
+                          ? t('mode_assault')
+                          : telemetry.pvpSubMode === 'domination'
+                          ? t('mode_domination')
                           : t('mode_tdm')
                       }`
                     : `${t('mode_pve')} ${
@@ -1926,16 +1975,212 @@ export default function App() {
         style={{ display: 'none' }}
         className="fixed top-[6.5vh] left-1/2 -translate-x-1/2 z-30 flex flex-col items-center pointer-events-none"
       >
-        <div className="text-[clamp(0.7rem,0.85vw,0.95rem)] font-mono-tabular font-extrabold text-cyan-300 tracking-[0.26em] mb-2 bg-black/85 px-4 py-1 border border-cyan-500/60 shadow-[0_0_18px_rgba(34,211,238,0.3)]">
-          {t('countdown_standby_banner')}
-        </div>
-        <div
-          key={countdownAnimKey}
-          className="animate-countdown-step font-display text-[clamp(3.2rem,5.8vw,5.8rem)] leading-none font-extrabold tracking-[0.14em] text-cyan-300 hud-glow-cyan drop-shadow-[0_0_28px_rgba(34,211,238,0.85)]"
-        >
-          {t(countdownStepKey)}
-        </div>
+        {!(telemetry.pvpSubMode === 'assault' && telemetry.assault?.intro?.active) && (
+          <>
+            <div className="text-[clamp(0.7rem,0.85vw,0.95rem)] font-mono-tabular font-extrabold text-cyan-300 tracking-[0.26em] mb-2 bg-black/85 px-4 py-1 border border-cyan-500/60 shadow-[0_0_18px_rgba(34,211,238,0.3)]">
+              {t('countdown_standby_banner')}
+            </div>
+            <div
+              key={countdownAnimKey}
+              className="animate-countdown-step font-display text-[clamp(3.2rem,5.8vw,5.8rem)] leading-none font-extrabold tracking-[0.14em] text-cyan-300 hud-glow-cyan drop-shadow-[0_0_28px_rgba(34,211,238,0.85)]"
+            >
+              {t(countdownStepKey)}
+            </div>
+          </>
+        )}
       </div>
+
+      {/* =====================================================================
+          [Phase 100-B2] DOMINATION: ASSAULT 4.5s TACTICAL INTRO OVERLAY
+         ===================================================================== */}
+      {uiGameState === 'COUNTDOWN' &&
+        telemetry.pvpSubMode === 'assault' &&
+        telemetry.assault?.intro?.active && (() => {
+          const intro = telemetry.assault.intro;
+          const phaseBarText =
+            intro.phase === 1
+              ? t('assault_intro_phase1_bar')
+              : intro.phase === 2
+              ? t('assault_intro_phase2_bar')
+              : t('assault_intro_phase3_bar');
+          const phaseAccentClass =
+            intro.phase === 1
+              ? 'border-red-500/80 text-red-300'
+              : intro.phase === 2
+              ? 'border-cyan-400/80 text-cyan-200'
+              : 'border-amber-400/85 text-amber-200';
+          const phaseDotClass =
+            intro.phase === 1
+              ? 'bg-red-500'
+              : intro.phase === 2
+              ? 'bg-cyan-400'
+              : 'bg-amber-400';
+
+          if (intro.cameraSkipped) {
+            return (
+              <div className="fixed inset-x-0 top-[4.2vh] z-30 flex flex-col items-center pointer-events-none select-none">
+                <div className="flex items-center gap-3 bg-[#050912]/90 border border-slate-600/70 px-4 py-1.5 shadow-[0_0_20px_rgba(0,0,0,0.65)]">
+                  <span
+                    className={`w-2 h-2 ${
+                      isMercenaryTheme ? 'bg-amber-400' : 'bg-cyan-400'
+                    }`}
+                  />
+                  <span className="font-display text-[clamp(0.72rem,0.9vw,0.98rem)] font-extrabold tracking-[0.18em] text-slate-100">
+                    {t('assault_intro_standby_cockpit')}
+                  </span>
+                  <span className="text-slate-600">|</span>
+                  <span className="font-mono-tabular text-[clamp(0.72rem,0.86vw,0.94rem)] font-bold text-cyan-300">
+                    T-{intro.remainingSec.toFixed(1)}s
+                  </span>
+                </div>
+                <div className="mt-1.5 text-[clamp(0.62rem,0.74vw,0.8rem)] font-mono-tabular tracking-[0.12em] text-slate-300/90 bg-[#050912]/80 border border-slate-700/60 px-3 py-0.5">
+                  {t('assault_intro_swap_hint')}
+                </div>
+                {intro.countdownStep !== null && (
+                  <div
+                    key={intro.countdownStep}
+                    className="mt-4 animate-countdown-step font-display text-[clamp(3.6rem,6.5vw,6.4rem)] leading-none font-extrabold tracking-[0.14em] text-amber-300 hud-glow-amber drop-shadow-[0_0_30px_rgba(245,158,11,0.88)]"
+                  >
+                    {intro.countdownStep === 'ENGAGE'
+                      ? t('assault_intro_engage')
+                      : intro.countdownStep}
+                  </div>
+                )}
+              </div>
+            );
+          }
+
+          const lockScale = (1.72 - intro.targetLockProgress * 0.72).toFixed(3);
+          const lockOpacity = Math.min(1, intro.targetLockProgress * 2.4).toFixed(3);
+
+          return (
+            <div className="fixed inset-0 z-30 pointer-events-none select-none overflow-hidden">
+              {/* Subtle Tactical Recon Scanlines (zero backdrop-filter for WebGL 60fps) */}
+              <div
+                className="absolute inset-0 opacity-65"
+                style={{
+                  backgroundImage:
+                    'repeating-linear-gradient(0deg, rgba(148,163,184,0.035) 0px, rgba(148,163,184,0.035) 1px, transparent 1px, transparent 4px)',
+                }}
+              />
+
+              {/* Top Thin Dark Letterbox (~6vh) */}
+              <div className="absolute top-0 inset-x-0 h-[6vh] min-h-[38px] max-h-[56px] bg-[#04070d]/95 border-b border-slate-700/75 px-4 flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <span
+                    className={`w-1.5 h-4 ${
+                      isMercenaryTheme ? 'bg-amber-400' : 'bg-cyan-400'
+                    }`}
+                  />
+                  <span className="font-display text-[clamp(0.7rem,0.88vw,0.98rem)] font-extrabold tracking-[0.16em] text-slate-100">
+                    {t('assault_intro_top_tag')}
+                  </span>
+                  <span className="text-slate-600 hidden sm:inline">·</span>
+                  <span className="hidden sm:inline font-mono-tabular text-[clamp(0.62rem,0.74vw,0.82rem)] font-bold tracking-[0.16em] text-cyan-300/90">
+                    {t('assault_intro_recon_link')}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <div className="hidden md:flex items-center gap-1">
+                    {([1, 2, 3] as const).map((step) => (
+                      <span
+                        key={step}
+                        className={`h-1.5 w-6 transition-colors duration-200 ${
+                          intro.phase >= step
+                            ? step === 1
+                              ? 'bg-red-500'
+                              : step === 2
+                              ? 'bg-cyan-400'
+                              : 'bg-amber-400'
+                            : 'bg-slate-700/80'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                  <span className="hidden sm:inline font-mono-tabular text-[clamp(0.62rem,0.72vw,0.78rem)] tracking-[0.1em] text-slate-300/90 border border-slate-700/75 bg-slate-900/75 px-2 py-0.5">
+                    {t('assault_intro_swap_hint')}
+                  </span>
+                  <span className="font-mono-tabular text-[clamp(0.7rem,0.84vw,0.92rem)] font-extrabold text-amber-300 tracking-[0.1em] min-w-[56px] text-right">
+                    T-{intro.remainingSec.toFixed(1)}s
+                  </span>
+                </div>
+              </div>
+
+              {/* Phase 1 Projected Enemy Command Base Target Lock-On Brackets */}
+              {intro.targetLockVisible && (
+                <div
+                  className="absolute will-change-transform"
+                  style={{
+                    left: `${(intro.targetScreenX * 100).toFixed(2)}%`,
+                    top: `${(intro.targetScreenY * 100).toFixed(2)}%`,
+                    transform: 'translate(-50%, -50%)',
+                    opacity: Number(lockOpacity),
+                  }}
+                >
+                  <div
+                    className="relative w-[clamp(124px,13vw,186px)] h-[clamp(96px,10.5vw,148px)] will-change-transform"
+                    style={{ transform: `scale(${lockScale})` }}
+                  >
+                    {/* Four Red Military Corner Brackets */}
+                    <span className="absolute top-0 left-0 w-5 h-5 border-t-2 border-l-2 border-red-500 shadow-[0_0_12px_rgba(239,68,68,0.75)]" />
+                    <span className="absolute top-0 right-0 w-5 h-5 border-t-2 border-r-2 border-red-500 shadow-[0_0_12px_rgba(239,68,68,0.75)]" />
+                    <span className="absolute bottom-0 left-0 w-5 h-5 border-b-2 border-l-2 border-red-500 shadow-[0_0_12px_rgba(239,68,68,0.75)]" />
+                    <span className="absolute bottom-0 right-0 w-5 h-5 border-b-2 border-r-2 border-red-500 shadow-[0_0_12px_rgba(239,68,68,0.75)]" />
+                    {/* Subtle Center Reticle Crosshair */}
+                    <span className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-5 h-[1px] bg-red-400/75" />
+                    <span className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 h-5 w-[1px] bg-red-400/75" />
+                  </div>
+                  <div className="mt-2 flex justify-center">
+                    <div className="bg-[#140507]/90 border border-red-500/80 px-2.5 py-0.5 font-mono-tabular text-[clamp(0.62rem,0.74vw,0.8rem)] font-extrabold tracking-[0.14em] text-red-300 whitespace-nowrap shadow-[0_0_14px_rgba(239,68,68,0.45)]">
+                      {t('assault_intro_lock_label')}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Phase 3 Large Center Tactical Countdown (3 - 2 - 1) */}
+              {intro.countdownStep !== null && (
+                <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 flex flex-col items-center">
+                  <div
+                    key={intro.countdownStep}
+                    className="animate-countdown-step font-display text-[clamp(4.2rem,8.4vw,7.8rem)] leading-none font-extrabold tracking-[0.14em] text-amber-300 hud-glow-amber drop-shadow-[0_0_34px_rgba(245,158,11,0.92)]"
+                  >
+                    {intro.countdownStep === 'ENGAGE'
+                      ? t('assault_intro_engage')
+                      : intro.countdownStep}
+                  </div>
+                </div>
+              )}
+
+              {/* Bottom Thin Dark Letterbox (~6vh) */}
+              <div className="absolute bottom-0 inset-x-0 h-[6vh] min-h-[42px] max-h-[60px] bg-[#04070d]/95 border-t border-slate-700/75 px-4 flex items-center justify-between gap-3">
+                <div className="hidden sm:flex items-center gap-2 font-mono-tabular text-[clamp(0.64rem,0.76vw,0.84rem)] font-bold tracking-[0.16em] text-slate-400 min-w-[78px]">
+                  <span>0{intro.phase}</span>
+                  <span className="text-slate-600">/</span>
+                  <span>03</span>
+                </div>
+
+                <div
+                  className={`flex items-center gap-2.5 px-3.5 py-1 bg-[#080e1a]/95 border-l-2 ${phaseAccentClass}`}
+                >
+                  <span className={`w-2 h-2 shrink-0 ${phaseDotClass}`} />
+                  <span className="font-display text-[clamp(0.72rem,0.92vw,1.02rem)] font-extrabold tracking-[0.12em] whitespace-nowrap">
+                    {phaseBarText}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.skipCustomIntroCamera()}
+                  className="pointer-events-auto cursor-pointer border border-slate-500/80 bg-slate-900/90 hover:bg-slate-800 hover:border-cyan-400/80 px-3 py-1 font-mono-tabular text-[clamp(0.64rem,0.76vw,0.84rem)] font-bold tracking-[0.12em] text-slate-200 hover:text-cyan-200 transition-colors whitespace-nowrap"
+                >
+                  {t('assault_intro_cockpit_hint')}
+                </button>
+              </div>
+            </div>
+          );
+        })()}
 
       {/* [ 작전 개시 / ENGAGE ] Impact Banner right as `PLAYING` begins */}
       {showStartBanner && uiGameState === 'PLAYING' && (
@@ -1944,7 +2189,9 @@ export default function App() {
             key={countdownAnimKey}
             className="animate-countdown-step font-display text-[clamp(2.2rem,4.2vw,4.6rem)] font-extrabold tracking-[0.16em] text-amber-400 bg-black/80 px-6 py-1.5 border-y-2 border-amber-400/80 hud-glow-amber drop-shadow-[0_0_32px_rgba(245,158,11,0.9)]"
           >
-            {t('countdown_start')}
+            {telemetry.pvpSubMode === 'assault'
+              ? t('assault_intro_engage')
+              : t('countdown_start')}
           </div>
         </div>
       )}
@@ -1989,157 +2236,436 @@ export default function App() {
         {/* Top-Center Segmented Scoreboard (PVP: [선택 진영] [실시간 생존 인원수] vs [실시간 생존 인원수] [상대 진영]) / Segmented Survival Status Boxes */}
         {telemetry.gameMode === 'tdm' ? (
           <div className="flex flex-col items-center gap-1.5">
-            {/* Segmented [Chosen Faction Box] - [VS Box] - [Opposing Faction Box] */}
-            <div className="flex items-center gap-2 font-mono-tabular">
-              {/* [Allied / Chosen Faction Score Box] */}
-              <div className="faction-themed-panel flex items-center gap-2.5 px-3 py-1">
-                <span
-                  className={`inline-block w-2 h-2 rounded-full ${
-                    isMercenaryTheme
-                      ? 'bg-orange-500 shadow-[0_0_8px_#f97316]'
-                      : 'bg-sky-400 shadow-[0_0_8px_#38bdf8]'
-                  }`}
-                />
-                <div className="flex flex-col text-left">
-                  <span
-                    className={`text-[clamp(0.64rem,0.74vw,0.82rem)] font-extrabold tracking-wider leading-tight ${
-                      isMercenaryTheme ? 'text-orange-400' : 'text-sky-400'
-                    }`}
-                  >
-                    {isMercenaryTheme
-                      ? t('faction_mercenary')
-                      : t('faction_corporate')}{' '}
-                    {isMercenaryTheme
-                      ? telemetry.redAliveCount
-                      : telemetry.blueAliveCount}
-                  </span>
-                </div>
-                <span className="font-display text-[clamp(1.15rem,1.6vw,1.75rem)] font-extrabold text-white ml-1 leading-none drop-shadow-[0_2px_6px_rgba(56,189,248,0.6)]">
-                  {isMercenaryTheme
-                    ? telemetry.redTeamScore
-                    : telemetry.blueTeamScore}
-                </span>
-              </div>
-
-              {/* [VS 박스] */}
-              <div className="px-2 py-1 rounded bg-black/90 border border-amber-400/75 text-[clamp(0.62rem,0.74vw,0.82rem)] text-amber-400 font-extrabold tracking-widest shadow-[0_4px_14px_rgba(0,0,0,0.85)]">
-                vs
-              </div>
-
-              {/* [Opposing Faction Score Box] */}
-              <div className="hud-clip-cyber-card flex items-center gap-2.5 bg-black/88 border-2 border-rose-500/85 px-3 py-1 shadow-[0_6px_22px_rgba(0,0,0,0.9)]">
-                <span className="font-display text-[clamp(1.15rem,1.6vw,1.75rem)] font-extrabold text-white mr-1 leading-none drop-shadow-[0_2px_6px_rgba(244,63,94,0.6)]">
-                  {isMercenaryTheme
-                    ? telemetry.blueTeamScore
-                    : telemetry.redTeamScore}
-                </span>
-                <div className="flex flex-col text-right">
-                  <span className="text-[clamp(0.64rem,0.74vw,0.82rem)] font-extrabold text-rose-400 tracking-wider leading-tight">
-                    {isMercenaryTheme
-                      ? telemetry.blueAliveCount
-                      : telemetry.redAliveCount}{' '}
-                    {isMercenaryTheme
-                      ? t('faction_corporate')
-                      : t('faction_mercenary')}
-                  </span>
-                </div>
-                <span className="inline-block w-2 h-2 rounded-full bg-rose-500 shadow-[0_0_8px_#f43f5e]" />
-              </div>
-            </div>
-
-            {/* TDM 10-Minute Match Timer (`[09:59]`) & 40-Kill Target Score directly below Team Scoreboard */}
-            <div className="faction-themed-panel flex items-center gap-2 px-3.5 py-0.5 font-mono-tabular">
-              <span
-                className={`font-display text-[clamp(0.86rem,1.12vw,1.25rem)] font-extrabold tracking-widest ${
-                  telemetry.tdmTimeRemaining <= 60
-                    ? 'text-rose-400 animate-pulse'
-                    : isMercenaryTheme
-                    ? 'text-amber-300 hud-glow-amber'
-                    : 'text-cyan-300 hud-glow-cyan'
-                }`}
-              >
-                {formatTdmTimer(telemetry.tdmTimeRemaining)}
-              </span>
-              <span className="text-slate-600">|</span>
-              <span className="text-[clamp(0.58rem,0.68vw,0.76rem)] font-extrabold text-amber-400 tracking-wider">
-                {telemetry.pvpSubMode === 'domination'
-                  ? t('status_target_score')
-                  : t('status_target_kills')}
-                : {telemetry.tdmTargetScore}
-              </span>
-            </div>
-
-            {/* [Phase 77 Requirement 6] Domination Control Point [A] [B] [C] Status Badges */}
-            {telemetry.pvpSubMode === 'domination' &&
-              telemetry.dominationZones.length > 0 && (
-                <div className="flex items-center gap-2 font-mono-tabular">
-                  {telemetry.dominationZones.map((zone) => {
-                    const absProg = Math.min(100, Math.abs(zone.progress));
-                    let badgeStyle =
-                      'bg-slate-900/90 border-slate-400/70 text-slate-100';
-                    let barColor = 'bg-slate-300';
-
-                    if (zone.isLocked) {
-                      if (zone.owner === 'blue') {
-                        badgeStyle =
-                          'bg-blue-950/92 border-blue-700/90 text-blue-300';
-                        barColor = 'bg-blue-700';
-                      } else {
-                        badgeStyle =
-                          'bg-red-950/92 border-red-800/90 text-red-300';
-                        barColor = 'bg-red-800';
-                      }
-                    } else if (zone.isContested) {
-                      badgeStyle =
-                        'bg-amber-950/92 border-yellow-400 text-yellow-300 animate-pulse shadow-[0_0_12px_rgba(250,204,21,0.55)]';
-                      barColor = 'bg-yellow-400';
-                    } else if (zone.owner === 'blue') {
-                      badgeStyle =
-                        'bg-sky-950/92 border-sky-400 text-sky-200 shadow-[0_0_10px_rgba(56,189,248,0.4)]';
-                      barColor = 'bg-sky-400';
-                    } else if (zone.owner === 'red') {
-                      badgeStyle =
-                        'bg-rose-950/92 border-rose-500 text-rose-200 shadow-[0_0_10px_rgba(239,68,68,0.4)]';
-                      barColor = 'bg-rose-500';
-                    } else if (zone.progress > 1) {
-                      barColor = 'bg-sky-400';
-                    } else if (zone.progress < -1) {
-                      barColor = 'bg-rose-500';
-                    }
-
+            {telemetry.pvpSubMode === 'assault' && telemetry.assault ? (
+              <>
+                {/* [Phase 100-B] Domination: Assault Top-Center Symmetrical Command HUD */}
+                <div className="flex items-stretch gap-2.5 font-mono-tabular">
+                  {/* LEFT: Corporate Command Base HP + Siege Tier + 3 Turrets */}
+                  {(() => {
+                    const corp = telemetry.assault.corporateBase;
+                    const corpPct = Math.max(
+                      0,
+                      Math.min(100, (corp.hp / Math.max(1, corp.maxHp)) * 100)
+                    );
+                    const corpBarClass =
+                      corpPct <= 25
+                        ? 'bg-gradient-to-r from-rose-600 to-red-400 animate-pulse'
+                        : corpPct <= 50
+                        ? 'bg-gradient-to-r from-amber-600 to-amber-400'
+                        : 'bg-gradient-to-r from-sky-600 to-cyan-300';
                     return (
-                      <div
-                        key={zone.id}
-                        className={`relative overflow-hidden min-w-[44px] px-2.5 py-1 rounded border-2 flex items-center justify-center gap-1 shadow-[0_4px_12px_rgba(0,0,0,0.85)] ${badgeStyle}`}
-                      >
-                        <span className="font-display text-[clamp(0.76rem,0.92vw,1.02rem)] font-extrabold leading-none">
-                          {zone.id}
-                        </span>
-                        {zone.isLocked && (
-                          <Lock className="w-3 h-3 text-amber-400 shrink-0" />
-                        )}
-                        <div className="absolute left-0 right-0 bottom-0 h-[3px] bg-black/70">
+                      <div className="hud-clip-cyber-card w-[clamp(205px,18vw,270px)] bg-black/88 border-2 border-sky-400/85 px-2.5 py-1.5 shadow-[0_6px_22px_rgba(0,0,0,0.92)] flex flex-col gap-1">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-[clamp(0.56rem,0.66vw,0.72rem)] font-extrabold text-sky-300 tracking-wider truncate">
+                            {t('hud_assault_base_corp')}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 text-[clamp(0.52rem,0.6vw,0.66rem)] font-extrabold tracking-wider shrink-0 ${
+                              corp.powerTier === 3
+                                ? 'bg-rose-600 text-white animate-pulse'
+                                : corp.powerTier === 2
+                                ? 'bg-cyan-400 text-slate-950'
+                                : corp.powerTier === 1
+                                ? 'bg-sky-900 text-sky-200 border border-sky-400/70'
+                                : 'bg-slate-900 text-slate-500 border border-slate-700'
+                            }`}
+                          >
+                            {t(`hud_assault_tier_${corp.powerTier}`)}
+                          </span>
+                        </div>
+
+                        <div className="w-full h-2.5 bg-[#04070e] border border-sky-500/60 p-[1px] overflow-hidden">
                           <div
-                            className={`h-full transition-all duration-100 ${barColor}`}
-                            style={{ width: `${absProg}%` }}
+                            className={`h-full transition-all duration-150 ${corpBarClass}`}
+                            style={{ width: `${corpPct}%` }}
                           />
+                        </div>
+
+                        <div className="flex items-center justify-between gap-1 text-[clamp(0.54rem,0.64vw,0.7rem)]">
+                          <span className="font-extrabold text-white">
+                            {corp.hp.toLocaleString()}{' '}
+                            <span className="text-slate-500">
+                              / {corp.maxHp.toLocaleString()}
+                            </span>
+                          </span>
+                          <div className="flex items-center gap-1">
+                            {corp.turrets.map((tr) => (
+                              <span
+                                key={tr.slotIndex}
+                                className={`inline-flex items-center justify-center h-3.5 min-w-[14px] px-0.5 text-[9px] font-extrabold border ${
+                                  tr.state === 'ACTIVE'
+                                    ? 'bg-sky-400/90 border-white text-slate-950 shadow-[0_0_6px_rgba(56,189,248,0.85)]'
+                                    : tr.state === 'DESTROYED_REPAIRING'
+                                    ? 'bg-amber-950/95 border-amber-400 text-amber-300 animate-pulse'
+                                    : 'bg-slate-900 border-slate-700 text-slate-600'
+                                }`}
+                              >
+                                {tr.state === 'DESTROYED_REPAIRING'
+                                  ? `${Math.ceil(tr.repairRemainingSec)}`
+                                  : `T${tr.slotIndex + 1}`}
+                              </span>
+                            ))}
+                          </div>
                         </div>
                       </div>
                     );
-                  })}
-                </div>
-              )}
+                  })()}
 
-            {/* [Phase 77 Requirement 5] Second-Half Outer Sector Lockdown Tactical Alert Banner (4s) */}
-            {telemetry.pvpSubMode === 'domination' &&
-              telemetry.dominationLockdownBannerTimer > 0 && (
-                <div className="hud-clip-cyber-card flex items-center gap-2 px-4 py-1.5 bg-amber-950/95 border-2 border-amber-400 text-amber-200 font-mono-tabular shadow-[0_0_24px_rgba(245,158,11,0.55)] animate-pulse">
-                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-                  <span className="text-[clamp(0.68rem,0.82vw,0.92rem)] font-extrabold tracking-wider whitespace-nowrap">
-                    {t('hud_domination_lockdown_banner')}
+                  {/* CENTER: Power Plants [A] [B] [C] + Match Timer */}
+                  <div className="flex flex-col items-center justify-between gap-1 bg-black/88 border border-slate-600/80 px-2.5 py-1 shadow-[0_6px_22px_rgba(0,0,0,0.9)]">
+                    <div className="flex items-center gap-1.5">
+                      {telemetry.assault.powerPlants.map((plant) => {
+                        const absProg = Math.min(
+                          100,
+                          Math.abs(plant.captureProgress)
+                        );
+                        let badgeStyle =
+                          'bg-slate-900/95 border-slate-500/80 text-slate-200';
+                        let barColor = 'bg-slate-300';
+
+                        if (plant.isLocked) {
+                          badgeStyle =
+                            'bg-rose-950/95 border-rose-500 text-rose-200 shadow-[0_0_10px_rgba(244,63,94,0.6)]';
+                          barColor = 'bg-rose-500';
+                        } else if (plant.isContested) {
+                          badgeStyle =
+                            'bg-amber-950/95 border-yellow-400 text-yellow-300 animate-pulse';
+                          barColor = 'bg-yellow-400';
+                        } else if (plant.owner === 'corporate') {
+                          badgeStyle =
+                            'bg-sky-950/95 border-sky-400 text-sky-200 shadow-[0_0_10px_rgba(56,189,248,0.45)]';
+                          barColor = 'bg-sky-400';
+                        } else if (plant.owner === 'mercenary') {
+                          badgeStyle =
+                            'bg-orange-950/95 border-orange-500 text-orange-200 shadow-[0_0_10px_rgba(249,115,22,0.45)]';
+                          barColor = 'bg-orange-500';
+                        } else if (plant.captureProgress > 1) {
+                          barColor = 'bg-sky-400';
+                        } else if (plant.captureProgress < -1) {
+                          barColor = 'bg-orange-500';
+                        }
+
+                        return (
+                          <div
+                            key={plant.id}
+                            className={`relative overflow-hidden min-w-[38px] px-2 py-0.5 rounded border-2 flex items-center justify-center gap-0.5 ${badgeStyle}`}
+                          >
+                            <span className="font-display text-[clamp(0.72rem,0.88vw,0.96rem)] font-extrabold leading-none">
+                              {plant.id}
+                            </span>
+                            {plant.isLocked && (
+                              <Lock className="w-2.5 h-2.5 text-rose-300 shrink-0" />
+                            )}
+                            <div className="absolute left-0 right-0 bottom-0 h-[3px] bg-black/75">
+                              <div
+                                className={`h-full transition-all duration-100 ${barColor}`}
+                                style={{ width: `${absProg}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <span
+                      className={`font-display text-[clamp(0.78rem,1.02vw,1.12rem)] font-extrabold tracking-widest leading-none ${
+                        telemetry.tdmTimeRemaining <= 60
+                          ? 'text-rose-400 animate-pulse'
+                          : isMercenaryTheme
+                          ? 'text-amber-300 hud-glow-amber'
+                          : 'text-cyan-300 hud-glow-cyan'
+                      }`}
+                    >
+                      {formatTdmTimer(telemetry.tdmTimeRemaining)}
+                    </span>
+                  </div>
+
+                  {/* RIGHT: Mercenary Command Base HP + Siege Tier + 3 Turrets */}
+                  {(() => {
+                    const merc = telemetry.assault.mercenaryBase;
+                    const mercPct = Math.max(
+                      0,
+                      Math.min(100, (merc.hp / Math.max(1, merc.maxHp)) * 100)
+                    );
+                    const mercBarClass =
+                      mercPct <= 25
+                        ? 'bg-gradient-to-r from-red-700 to-rose-400 animate-pulse'
+                        : mercPct <= 50
+                        ? 'bg-gradient-to-r from-amber-600 to-yellow-400'
+                        : 'bg-gradient-to-r from-orange-600 to-amber-400';
+                    return (
+                      <div className="hud-clip-cyber-card w-[clamp(205px,18vw,270px)] bg-black/88 border-2 border-orange-500/85 px-2.5 py-1.5 shadow-[0_6px_22px_rgba(0,0,0,0.92)] flex flex-col gap-1">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span
+                            className={`px-1.5 py-0.5 text-[clamp(0.52rem,0.6vw,0.66rem)] font-extrabold tracking-wider shrink-0 ${
+                              merc.powerTier === 3
+                                ? 'bg-rose-600 text-white animate-pulse'
+                                : merc.powerTier === 2
+                                ? 'bg-amber-400 text-slate-950'
+                                : merc.powerTier === 1
+                                ? 'bg-orange-950 text-orange-200 border border-orange-400/70'
+                                : 'bg-slate-900 text-slate-500 border border-slate-700'
+                            }`}
+                          >
+                            {t(`hud_assault_tier_${merc.powerTier}`)}
+                          </span>
+                          <span className="text-[clamp(0.56rem,0.66vw,0.72rem)] font-extrabold text-orange-300 tracking-wider truncate">
+                            {t('hud_assault_base_merc')}
+                          </span>
+                        </div>
+
+                        <div className="w-full h-2.5 bg-[#04070e] border border-orange-500/60 p-[1px] overflow-hidden">
+                          <div
+                            className={`h-full ml-auto transition-all duration-150 ${mercBarClass}`}
+                            style={{ width: `${mercPct}%` }}
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between gap-1 text-[clamp(0.54rem,0.64vw,0.7rem)]">
+                          <div className="flex items-center gap-1">
+                            {merc.turrets.map((tr) => (
+                              <span
+                                key={tr.slotIndex}
+                                className={`inline-flex items-center justify-center h-3.5 min-w-[14px] px-0.5 text-[9px] font-extrabold border ${
+                                  tr.state === 'ACTIVE'
+                                    ? 'bg-orange-400/90 border-white text-slate-950 shadow-[0_0_6px_rgba(249,115,22,0.85)]'
+                                    : tr.state === 'DESTROYED_REPAIRING'
+                                    ? 'bg-amber-950/95 border-amber-400 text-amber-300 animate-pulse'
+                                    : 'bg-slate-900 border-slate-700 text-slate-600'
+                                }`}
+                              >
+                                {tr.state === 'DESTROYED_REPAIRING'
+                                  ? `${Math.ceil(tr.repairRemainingSec)}`
+                                  : `T${tr.slotIndex + 1}`}
+                              </span>
+                            ))}
+                          </div>
+                          <span className="font-extrabold text-white">
+                            {merc.hp.toLocaleString()}{' '}
+                            <span className="text-slate-500">
+                              / {merc.maxHp.toLocaleString()}
+                            </span>
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                {/* Tier 3 Overcharge Red Warning Countdown Banner */}
+                {telemetry.assault.overchargePhase !== 'IDLE' && (
+                  <div className="hud-clip-cyber-card flex flex-col gap-1 px-4 py-1.5 bg-rose-950/95 border-2 border-rose-500 text-rose-100 font-mono-tabular shadow-[0_0_28px_rgba(244,63,94,0.68)] min-w-[340px]">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-1.5">
+                        <AlertTriangle className="w-4 h-4 text-rose-400 animate-pulse shrink-0" />
+                        <span className="text-[clamp(0.64rem,0.76vw,0.84rem)] font-extrabold tracking-wider whitespace-nowrap">
+                          {telemetry.assault.overchargeFaction === 'corporate'
+                            ? t('faction_corporate')
+                            : t('faction_mercenary')}{' '}
+                          ·{' '}
+                          {telemetry.assault.overchargePhase === 'CHARGING'
+                            ? t('hud_assault_overcharge_alert')
+                            : t('hud_assault_overcharge_cooldown')}
+                        </span>
+                      </div>
+                      <span className="font-display text-[clamp(0.84rem,1.02vw,1.15rem)] font-extrabold text-amber-300 tracking-wider shrink-0">
+                        {telemetry.assault.overchargeTimeRemaining.toFixed(1)}s
+                      </span>
+                    </div>
+
+                    {telemetry.assault.overchargePhase === 'CHARGING' && (
+                      <>
+                        <div className="w-full h-1.5 bg-black/80 overflow-hidden border border-rose-400/60">
+                          <div
+                            className="h-full bg-gradient-to-r from-amber-400 via-orange-500 to-rose-500 transition-all duration-100"
+                            style={{
+                              width: `${Math.round(
+                                telemetry.assault.overchargeProgress * 100
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                        <div className="text-[10px] font-bold text-amber-300 text-center tracking-wider">
+                          {t('hud_assault_overcharge_boost')}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {/* Base Hull 50% / 25% Damage & Artillery Tactical Alert Banner */}
+                {telemetry.assault.activeAlertKey && (
+                  <div
+                    className={`hud-clip-cyber-card flex items-center gap-2 px-4 py-1 border-2 font-mono-tabular ${
+                      telemetry.assault.activeAlertTone === 'critical'
+                        ? 'bg-rose-950/95 border-rose-500 text-rose-200 animate-pulse shadow-[0_0_22px_rgba(244,63,94,0.6)]'
+                        : telemetry.assault.activeAlertTone === 'warning'
+                        ? 'bg-amber-950/95 border-amber-400 text-amber-200 shadow-[0_0_20px_rgba(245,158,11,0.5)]'
+                        : 'bg-sky-950/95 border-cyan-400 text-cyan-200 shadow-[0_0_18px_rgba(34,211,238,0.45)]'
+                    }`}
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span className="text-[clamp(0.64rem,0.76vw,0.84rem)] font-extrabold tracking-wider whitespace-nowrap">
+                      {t(telemetry.assault.activeAlertKey)}
+                    </span>
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
+                {/* Segmented [Chosen Faction Box] - [VS Box] - [Opposing Faction Box] */}
+                <div className="flex items-center gap-2 font-mono-tabular">
+                  {/* [Allied / Chosen Faction Score Box] */}
+                  <div className="faction-themed-panel flex items-center gap-2.5 px-3 py-1">
+                    <span
+                      className={`inline-block w-2 h-2 rounded-full ${
+                        isMercenaryTheme
+                          ? 'bg-orange-500 shadow-[0_0_8px_#f97316]'
+                          : 'bg-sky-400 shadow-[0_0_8px_#38bdf8]'
+                      }`}
+                    />
+                    <div className="flex flex-col text-left">
+                      <span
+                        className={`text-[clamp(0.64rem,0.74vw,0.82rem)] font-extrabold tracking-wider leading-tight ${
+                          isMercenaryTheme ? 'text-orange-400' : 'text-sky-400'
+                        }`}
+                      >
+                        {isMercenaryTheme
+                          ? t('faction_mercenary')
+                          : t('faction_corporate')}{' '}
+                        {isMercenaryTheme
+                          ? telemetry.redAliveCount
+                          : telemetry.blueAliveCount}
+                      </span>
+                    </div>
+                    <span className="font-display text-[clamp(1.15rem,1.6vw,1.75rem)] font-extrabold text-white ml-1 leading-none drop-shadow-[0_2px_6px_rgba(56,189,248,0.6)]">
+                      {isMercenaryTheme
+                        ? telemetry.redTeamScore
+                        : telemetry.blueTeamScore}
+                    </span>
+                  </div>
+
+                  {/* [VS 박스] */}
+                  <div className="px-2 py-1 rounded bg-black/90 border border-amber-400/75 text-[clamp(0.62rem,0.74vw,0.82rem)] text-amber-400 font-extrabold tracking-widest shadow-[0_4px_14px_rgba(0,0,0,0.85)]">
+                    vs
+                  </div>
+
+                  {/* [Opposing Faction Score Box] */}
+                  <div className="hud-clip-cyber-card flex items-center gap-2.5 bg-black/88 border-2 border-rose-500/85 px-3 py-1 shadow-[0_6px_22px_rgba(0,0,0,0.9)]">
+                    <span className="font-display text-[clamp(1.15rem,1.6vw,1.75rem)] font-extrabold text-white mr-1 leading-none drop-shadow-[0_2px_6px_rgba(244,63,94,0.6)]">
+                      {isMercenaryTheme
+                        ? telemetry.blueTeamScore
+                        : telemetry.redTeamScore}
+                    </span>
+                    <div className="flex flex-col text-right">
+                      <span className="text-[clamp(0.64rem,0.74vw,0.82rem)] font-extrabold text-rose-400 tracking-wider leading-tight">
+                        {isMercenaryTheme
+                          ? telemetry.blueAliveCount
+                          : telemetry.redAliveCount}{' '}
+                        {isMercenaryTheme
+                          ? t('faction_corporate')
+                          : t('faction_mercenary')}
+                      </span>
+                    </div>
+                    <span className="inline-block w-2 h-2 rounded-full bg-rose-500 shadow-[0_0_8px_#f43f5e]" />
+                  </div>
+                </div>
+
+                {/* TDM 10-Minute Match Timer (`[09:59]`) & 40-Kill Target Score directly below Team Scoreboard */}
+                <div className="faction-themed-panel flex items-center gap-2 px-3.5 py-0.5 font-mono-tabular">
+                  <span
+                    className={`font-display text-[clamp(0.86rem,1.12vw,1.25rem)] font-extrabold tracking-widest ${
+                      telemetry.tdmTimeRemaining <= 60
+                        ? 'text-rose-400 animate-pulse'
+                        : isMercenaryTheme
+                        ? 'text-amber-300 hud-glow-amber'
+                        : 'text-cyan-300 hud-glow-cyan'
+                    }`}
+                  >
+                    {formatTdmTimer(telemetry.tdmTimeRemaining)}
+                  </span>
+                  <span className="text-slate-600">|</span>
+                  <span className="text-[clamp(0.58rem,0.68vw,0.76rem)] font-extrabold text-amber-400 tracking-wider">
+                    {telemetry.pvpSubMode === 'domination'
+                      ? t('status_target_score')
+                      : t('status_target_kills')}
+                    : {telemetry.tdmTargetScore}
                   </span>
                 </div>
-              )}
+
+                {/* [Phase 77 Requirement 6] Domination Control Point [A] [B] [C] Status Badges */}
+                {telemetry.pvpSubMode === 'domination' &&
+                  telemetry.dominationZones.length > 0 && (
+                    <div className="flex items-center gap-2 font-mono-tabular">
+                      {telemetry.dominationZones.map((zone) => {
+                        const absProg = Math.min(100, Math.abs(zone.progress));
+                        let badgeStyle =
+                          'bg-slate-900/90 border-slate-400/70 text-slate-100';
+                        let barColor = 'bg-slate-300';
+
+                        if (zone.isLocked) {
+                          if (zone.owner === 'blue') {
+                            badgeStyle =
+                              'bg-blue-950/92 border-blue-700/90 text-blue-300';
+                            barColor = 'bg-blue-700';
+                          } else {
+                            badgeStyle =
+                              'bg-red-950/92 border-red-800/90 text-red-300';
+                            barColor = 'bg-red-800';
+                          }
+                        } else if (zone.isContested) {
+                          badgeStyle =
+                            'bg-amber-950/92 border-yellow-400 text-yellow-300 animate-pulse shadow-[0_0_12px_rgba(250,204,21,0.55)]';
+                          barColor = 'bg-yellow-400';
+                        } else if (zone.owner === 'blue') {
+                          badgeStyle =
+                            'bg-sky-950/92 border-sky-400 text-sky-200 shadow-[0_0_10px_rgba(56,189,248,0.4)]';
+                          barColor = 'bg-sky-400';
+                        } else if (zone.owner === 'red') {
+                          badgeStyle =
+                            'bg-rose-950/92 border-rose-500 text-rose-200 shadow-[0_0_10px_rgba(239,68,68,0.4)]';
+                          barColor = 'bg-rose-500';
+                        } else if (zone.progress > 1) {
+                          barColor = 'bg-sky-400';
+                        } else if (zone.progress < -1) {
+                          barColor = 'bg-rose-500';
+                        }
+
+                        return (
+                          <div
+                            key={zone.id}
+                            className={`relative overflow-hidden min-w-[44px] px-2.5 py-1 rounded border-2 flex items-center justify-center gap-1 shadow-[0_4px_12px_rgba(0,0,0,0.85)] ${badgeStyle}`}
+                          >
+                            <span className="font-display text-[clamp(0.76rem,0.92vw,1.02rem)] font-extrabold leading-none">
+                              {zone.id}
+                            </span>
+                            {zone.isLocked && (
+                              <Lock className="w-3 h-3 text-amber-400 shrink-0" />
+                            )}
+                            <div className="absolute left-0 right-0 bottom-0 h-[3px] bg-black/70">
+                              <div
+                                className={`h-full transition-all duration-100 ${barColor}`}
+                                style={{ width: `${absProg}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                {/* [Phase 77 Requirement 5] Second-Half Outer Sector Lockdown Tactical Alert Banner (4s) */}
+                {telemetry.pvpSubMode === 'domination' &&
+                  telemetry.dominationLockdownBannerTimer > 0 && (
+                    <div className="hud-clip-cyber-card flex items-center gap-2 px-4 py-1.5 bg-amber-950/95 border-2 border-amber-400 text-amber-200 font-mono-tabular shadow-[0_0_24px_rgba(245,158,11,0.55)] animate-pulse">
+                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                      <span className="text-[clamp(0.68rem,0.82vw,0.92rem)] font-extrabold tracking-wider whitespace-nowrap">
+                        {t('hud_domination_lockdown_banner')}
+                      </span>
+                    </div>
+                  )}
+              </>
+            )}
 
             {/* TDM 5s Respawn Countdown & Blinking Respawn Prompt */}
             {telemetry.isRespawnWaiting && (
@@ -2541,7 +3067,9 @@ export default function App() {
             )}
             <button
               type="button"
-              onClick={() => setUIState('PLAYING')}
+              onClick={() =>
+                setUIState(engineRef.current?.isCustomIntroActive() ? 'COUNTDOWN' : 'PLAYING')
+              }
               className="faction-cta-button px-3 py-1 font-display text-[clamp(0.66rem,0.78vw,0.86rem)] font-extrabold tracking-wider cursor-pointer"
             >
               {t('ui_resume_combat')}

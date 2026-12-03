@@ -394,33 +394,71 @@ function pickRandomFakeNickname(): string {
   return FAKE_PLAYER_NICKNAMES[idx];
 }
 
-export const BOT_MAX_VIEW_RANGE = 68.0;
-export const BOT_VISION_AGGRO_RANGE = 68.0;
-export const BOT_CAMERA_FRUSTUM_HALF_SPAN = 28.0;
-export const BOT_MAX_FIRE_RANGE = 65.0;
+// Default 16:9 Quarter-View OrthographicCamera ground footprint (`frustumSize = 36`, `isoOffset = [44, 52, 44]`):
+// - Horizontal half-span = 32.0m, Vertical half-span = 18.0 / sin(39.89°) ≈ 28.07m, Corner ≈ 42.57m.
+// Apply a 2.0m inner screen-border inset so PVP bots only detect/fire once visibly inside the player's camera frame.
+const BOT_CAMERA_EDGE_INSET = 2.0;
+const DEFAULT_CAMERA_HALF_W = 32.0;
+const DEFAULT_CAMERA_HALF_V = 28.07;
+
+let _pvpBotViewHalfW = DEFAULT_CAMERA_HALF_W - BOT_CAMERA_EDGE_INSET;
+let _pvpBotViewHalfV = DEFAULT_CAMERA_HALF_V - BOT_CAMERA_EDGE_INSET;
+let _pvpBotViewCornerRadius = Math.hypot(_pvpBotViewHalfW, _pvpBotViewHalfV);
+
+export const BOT_CAMERA_FRUSTUM_HALF_SPAN = DEFAULT_CAMERA_HALF_V;
+export const BOT_MAX_VIEW_RANGE = _pvpBotViewCornerRadius;
+export const BOT_VISION_AGGRO_RANGE = _pvpBotViewCornerRadius;
+export const BOT_MAX_FIRE_RANGE = _pvpBotViewCornerRadius;
+
+/**
+ * Synchronizes PVP `TdmBot` perception rectangle with the live player `IsometricCameraRig`
+ * ground-plane frustum bounds (called on engine init and viewport resize).
+ */
+export function syncPvpBotVisionBounds(
+  cameraGroundHalfWidth: number,
+  cameraGroundHalfDepth: number
+): void {
+  _pvpBotViewHalfW = Math.max(12.0, cameraGroundHalfWidth - BOT_CAMERA_EDGE_INSET);
+  _pvpBotViewHalfV = Math.max(12.0, cameraGroundHalfDepth - BOT_CAMERA_EDGE_INSET);
+  _pvpBotViewCornerRadius = Math.hypot(_pvpBotViewHalfW, _pvpBotViewHalfV);
+}
+
+/**
+ * Symmetric exact isometric viewport test matching `THREE.OrthographicCamera` with `isoOffset = [44, 52, 44]`:
+ * - Screen-horizontal ground axis: `uH = (1, -1) / sqrt(2)` -> `|dx - dz| * SQRT1_2 <= halfW`
+ * - Screen-vertical ground axis:   `uV = (-1, -1) / sqrt(2)` -> `|dx + dz| * SQRT1_2 <= halfV`
+ * Because `|dx - dz|` and `|dx + dz|` are symmetric, Bot B sees Player P if and only if Player P sees Bot B.
+ */
+function isWithinBotCameraView(dx: number, dz: number): boolean {
+  const screenH = Math.abs(dx - dz) * Math.SQRT1_2;
+  if (screenH > _pvpBotViewHalfW) return false;
+  const screenV = Math.abs(dx + dz) * Math.SQRT1_2;
+  return screenV <= _pvpBotViewHalfV;
+}
+
 /** [Phase 73 Requirement 1] Tactical situational awareness radius (`28.0m`, within 25m ~ 30m) for comparing nearbyAllies vs nearbyEnemies */
 export const BOT_TACTICAL_AWARENESS_RADIUS = 28.0;
 export const BOT_TACTICAL_AWARENESS_RADIUS_SQ =
   BOT_TACTICAL_AWARENESS_RADIUS * BOT_TACTICAL_AWARENESS_RADIUS;
 
 /**
- * [Phase 98 Req 4] Strict per-weapon firing engagement range so bots never fire short-range weapons
- * (e.g. Flamethrower <= 22m) from across the map, while long-range ordnance engages at 35~65m.
+ * Per-weapon firing engagement range calibrated strictly within the player's isometric camera view
+ * so PVP bots never attack from outside the player's screen while preserving short/mid/long weapon roles.
  */
 function getWeaponEffectiveRange(weaponType: WeaponType): number {
   switch (weaponType) {
     case 'flamethrower':
-      return 22.0; // Strictly <= 22m close-quarters flame stream reach
+      return 20.0; // Close-quarters flame stream reach
     case 'machineGun':
-      return 44.0; // Mid-close sustained autocannon/gatling band (22~45m)
+      return 30.0; // Mid-close sustained autocannon/gatling band
     case 'twinCannon':
-      return 46.0; // Mid-close dual autocannon band (22~45m)
+      return 32.0; // Mid-range dual autocannon band
     case 'smoothboreCannon':
-      return 60.0; // Mid-long high-velocity heavy cannon band (35~65m)
+      return 38.0; // Mid-long heavy cannon (up to visible screen edge/corner)
     case 'missileLauncher':
-      return 62.0; // Mid-long guided/salvo fire support band (35~65m)
+      return 39.0; // Long-range salvo fire support (strictly within visible screen)
     case 'railgun':
-      return 65.0; // Long-range precision railgun band (35~65m)
+      return 40.5; // Full visible-screen corner-to-corner precision sniping
   }
 }
 
@@ -433,17 +471,17 @@ interface WeaponRangeBand {
 function getWeaponPreferredBand(weaponType: WeaponType): WeaponRangeBand {
   switch (weaponType) {
     case 'flamethrower':
-      return { minDist: 10.5, idealDist: 15.0, maxDist: 19.5 };
+      return { minDist: 9.5, idealDist: 13.5, maxDist: 17.5 };
     case 'machineGun':
-      return { minDist: 22.0, idealDist: 31.0, maxDist: 42.0 };
+      return { minDist: 15.0, idealDist: 19.5, maxDist: 23.5 };
     case 'twinCannon':
-      return { minDist: 24.0, idealDist: 34.0, maxDist: 44.0 };
+      return { minDist: 16.5, idealDist: 21.0, maxDist: 24.5 };
     case 'smoothboreCannon':
-      return { minDist: 35.0, idealDist: 46.0, maxDist: 58.0 };
+      return { minDist: 18.5, idealDist: 22.5, maxDist: 25.5 };
     case 'missileLauncher':
-      return { minDist: 36.0, idealDist: 48.0, maxDist: 60.0 };
+      return { minDist: 19.0, idealDist: 23.0, maxDist: 26.0 };
     case 'railgun':
-      return { minDist: 38.0, idealDist: 50.0, maxDist: 63.0 };
+      return { minDist: 20.0, idealDist: 23.5, maxDist: 26.5 };
   }
 }
 
@@ -1246,13 +1284,15 @@ export class TdmBot {
 
     const myX = this.mesh.position.x;
     const myZ = this.mesh.position.z;
-    const dist = Math.hypot(pos.x - myX, pos.z - myZ);
+    const dx = pos.x - myX;
+    const dz = pos.z - myZ;
 
-    // 시야 범위(`BOT_MAX_VIEW_RANGE`) 밖이면 즉시 타겟 해제
-    if (dist >= BOT_MAX_VIEW_RANGE) {
+    // 플레이어 카메라 시야 사각형 밖이면 즉시 타겟 해제
+    if (!isWithinBotCameraView(dx, dz)) {
       return null;
     }
 
+    const dist = Math.hypot(dx, dz);
     const hasLos = this.hasClearLineOfSight(pos, dist, obstacles);
     return { target: candidate, position: pos, distance: dist, hasLos };
   }
@@ -1268,9 +1308,8 @@ export class TdmBot {
   ): { position: THREE.Vector3; distance: number; hasLos: boolean } | null {
     const myX = this.mesh.position.x;
     const myZ = this.mesh.position.z;
-    const maxViewRange = BOT_MAX_VIEW_RANGE;
 
-    // 1. 탐색: 현재 시야 범위(`maxViewRange`) 내에서 가장 유리한/가까운 적 후보(`closestCandidate`) 검색
+    // 1. 탐색: 플레이어 카메라와 동일한 쿼터뷰 시야 범위 내에서 가장 유리한/가까운 적 후보(`closestCandidate`) 검색
     let closestTarget: CoreMech | Enemy | null = null;
     let closestPos: THREE.Vector3 | null = null;
     let closestDist = Infinity;
@@ -1283,8 +1322,10 @@ export class TdmBot {
       playerMech.rootGroup.visible
     ) {
       const pPos = playerMech.rootGroup.position;
-      const dist = Math.hypot(pPos.x - myX, pPos.z - myZ);
-      if (dist < maxViewRange) {
+      const dx = pPos.x - myX;
+      const dz = pPos.z - myZ;
+      if (isWithinBotCameraView(dx, dz)) {
+        const dist = Math.hypot(dx, dz);
         const hasLos = this.hasClearLineOfSight(pPos, dist, obstacles);
         const inWeaponRange = dist <= this.effectiveAttackRange;
         const score =
@@ -1307,9 +1348,11 @@ export class TdmBot {
         continue;
       }
       const oPos = other.mesh.position;
-      const dist = Math.hypot(oPos.x - myX, oPos.z - myZ);
-      if (dist >= maxViewRange) continue;
+      const dx = oPos.x - myX;
+      const dz = oPos.z - myZ;
+      if (!isWithinBotCameraView(dx, dz)) continue;
 
+      const dist = Math.hypot(dx, dz);
       const hasLos = this.hasClearLineOfSight(oPos, dist, obstacles);
       const inWeaponRange = dist <= this.effectiveAttackRange;
       const score =
@@ -2057,14 +2100,15 @@ export class TdmBot {
       this.cachedTargetPos.copy(this.currentTarget.mesh.position);
     }
 
-    this.cachedTargetDist = Math.hypot(
-      this.cachedTargetPos.x - this.mesh.position.x,
-      this.cachedTargetPos.z - this.mesh.position.z
-    );
-    if (this.cachedTargetDist >= BOT_MAX_VIEW_RANGE) {
+    const dx = this.cachedTargetPos.x - this.mesh.position.x;
+    const dz = this.cachedTargetPos.z - this.mesh.position.z;
+    if (!isWithinBotCameraView(dx, dz)) {
       this.currentTarget = null;
       this.hasCachedTarget = false;
+      this.cachedTargetDist = Infinity;
+      return;
     }
+    this.cachedTargetDist = Math.hypot(dx, dz);
   }
 
   /**
@@ -2165,7 +2209,6 @@ export class TdmBot {
     _moveInputDir.set(0, 0, 0);
     let fireLeft = false;
     let fireRight = false;
-    const maxViewRange = BOT_MAX_VIEW_RANGE;
 
     // [Phase 63 Requirement 4 & Phase 72 Requirement 3] Low HP Threshold (<= 30% of maxHp):
     const isLowHp = this.hp <= this.maxHp * 0.3;
@@ -2174,16 +2217,17 @@ export class TdmBot {
         ? this.cachedNearestRepairStation
         : null;
 
-    if (this.hasCachedTarget && this.cachedTargetDist < maxViewRange) {
+    const targetDx = this.cachedTargetPos.x - this.mesh.position.x;
+    const targetDz = this.cachedTargetPos.z - this.mesh.position.z;
+    const targetInCameraView =
+      this.hasCachedTarget && isWithinBotCameraView(targetDx, targetDz);
+
+    if (targetInCameraView) {
       const targetPos = this.cachedTargetPos;
       const dist = this.cachedTargetDist;
       const hasLos = this.cachedTargetHasLos;
 
-      _toTargetDir.set(
-        targetPos.x - this.mesh.position.x,
-        0,
-        targetPos.z - this.mesh.position.z
-      );
+      _toTargetDir.set(targetDx, 0, targetDz);
       if (dist > 0.001) {
         _toTargetDir.divideScalar(dist);
       } else {
@@ -2191,15 +2235,15 @@ export class TdmBot {
       }
 
       const maxLeftRange = Math.min(
-        BOT_MAX_FIRE_RANGE,
+        _pvpBotViewCornerRadius,
         getWeaponEffectiveRange(this.leftWeaponType)
       );
       const maxRightRange = Math.min(
-        BOT_MAX_FIRE_RANGE,
+        _pvpBotViewCornerRadius,
         getWeaponEffectiveRange(this.rightWeaponType)
       );
-      const inLeftRange = dist < maxViewRange && dist <= maxLeftRange;
-      const inRightRange = dist < maxViewRange && dist <= maxRightRange;
+      const inLeftRange = dist <= maxLeftRange;
+      const inRightRange = dist <= maxRightRange;
 
       this.strafeSwitchTimer += dt;
       this.strafeFlipCooldown -= dt;
@@ -2326,21 +2370,31 @@ export class TdmBot {
             arenaLimit
           );
         } else {
-          // [Phase 98 Req 4] Normal HP (> 30%) & Balanced Numbers: Weapon-Calibrated Engagement Range Movement
-          // - Flamethrower builds press aggressively into 12~18m (while asymmetric mid-range arm fires during approach).
-          // - MG / Twin Cannon builds maintain 22~45m lateral strafe rhythm.
-          // - Railgun / Missile / Smoothbore builds kite smoothly within 35~65m.
+          // Weapon-calibrated combat spacing dynamically clamped inside live camera bounds
+          // so long-range bots never backpedal out of their own viewport and oscillate.
+          const minViewHalfSpan = Math.min(_pvpBotViewHalfW, _pvpBotViewHalfV);
+          const safeStandOffMax = Math.max(12.0, minViewHalfSpan - 1.5);
+          const effMaxDist = Math.min(this.preferredMaxDistance, safeStandOffMax);
+          const effStopDist = Math.min(
+            this.preferredStopDistance,
+            Math.max(10.0, effMaxDist - 2.0)
+          );
+          const effMinDist = Math.min(
+            this.preferredMinDistance,
+            Math.max(8.0, effStopDist - 2.5)
+          );
+
           let radialFactor = 0;
           let strafeWeight = 0.68;
-          if (dist > this.preferredMaxDistance) {
+          if (dist > effMaxDist) {
             radialFactor = this.hasFlamethrower ? 0.92 : 0.78;
             strafeWeight = this.hasFlamethrower ? 0.42 : 0.58;
-          } else if (dist < this.preferredMinDistance) {
+          } else if (dist < effMinDist) {
             radialFactor = -0.68;
             strafeWeight = 0.68;
           } else {
             radialFactor = THREE.MathUtils.clamp(
-              (dist - this.preferredStopDistance) * 0.08,
+              (dist - effStopDist) * 0.08,
               -0.32,
               0.35
             );

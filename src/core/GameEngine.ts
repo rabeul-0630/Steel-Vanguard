@@ -39,7 +39,11 @@ import { CoreMech } from '../entities/CoreMech';
 import { ArmPart } from '../entities/ArmPart';
 import { BulletPoolManager } from '../entities/weapons/Bullet';
 import { ParticlePoolManager } from '../entities/effects/ParticlePoolManager';
-import { EnemyManager, KillFeedEntry } from '../entities/enemies/Enemy';
+import {
+  EnemyManager,
+  KillFeedEntry,
+  syncPvpBotVisionBounds,
+} from '../entities/enemies/Enemy';
 import type { CombatStatsEntry } from './CombatStatsTracker';
 import { CombatHudOverlay, GameState, GameStateEnum } from '../ui/CombatHudOverlay';
 import {
@@ -49,6 +53,7 @@ import {
 } from '../entities/weapons/BaseWeapon';
 import {
   ActiveModeKey,
+  AssaultTelemetrySnapshot,
   BaseGameMode,
   BossBattleMode,
   BossStagingPhase,
@@ -152,6 +157,7 @@ export interface EngineTelemetry {
   dominationZones: readonly DominationZoneSnapshot[];
   isDominationLockdown: boolean;
   dominationLockdownBannerTimer: number;
+  assault: AssaultTelemetrySnapshot | null;
   isBossArena: boolean;
   isBossZoneTransitioning: boolean;
   bossActive: boolean;
@@ -321,6 +327,11 @@ export class GameEngine {
       this.viewportWidth,
       this.viewportHeight
     );
+    const initialViewBounds = this.cameraRig.getCombatViewHalfExtents();
+    syncPvpBotVisionBounds(
+      initialViewBounds.halfWidth,
+      initialViewBounds.halfDepth
+    );
     this.lightingRig = new LightingRig(
       this.scene,
       this.renderer,
@@ -408,7 +419,15 @@ export class GameEngine {
       getPlayerTeam: () => this.getPlayerTeam(),
       onCameraShake: this.handleCameraShake,
       onRequestStateChange: (nextState: GameState) => {
+        const prevState = this.gameState;
         this.setGameState(nextState);
+        if (
+          nextState === 'PLAYING' &&
+          (prevState === 'COUNTDOWN' || prevState === 'SWAP_MENU') &&
+          this.activeMode.usesCustomCountdownIntro()
+        ) {
+          this.engageMatchCombat();
+        }
         this.onStateChangeCallback?.(nextState);
       },
       onEmitTelemetry: () => this.emitTelemetry(),
@@ -501,6 +520,9 @@ export class GameEngine {
       }
 
       // [Phase 24, Phase 46, Phase 54 & Phase 59] Zoom camera in on the Player Mech for live 3D preview
+      if (nextState === 'SWAP_MENU') {
+        this.cameraRig.clearCinematicOverride();
+      }
       const previewZoom =
         nextState === 'PRE_MATCH' ||
         nextState === 'SWAP_MENU' ||
@@ -510,7 +532,9 @@ export class GameEngine {
       this.cameraRig.setZoomFrustum(previewZoom, true);
       this.ground.cursorReticle.visible = false;
       this.obstacleManager.group.visible =
-        nextState === 'FACTION_SELECT' || nextState === 'PRE_MATCH';
+        nextState === 'FACTION_SELECT' ||
+        nextState === 'PRE_MATCH' ||
+        (nextState === 'SWAP_MENU' && this.activeMode.isCustomIntroActive());
       this.activeMode.syncVisibility(nextState);
       this.playerMech.rootGroup.visible = true;
       this.playerMech.corePointLight.intensity = 3.2;
@@ -522,8 +546,13 @@ export class GameEngine {
       this.playerMech.corePointLight.intensity = 1.9;
     } else {
       // [Phase 48 Requirement 1] Permanently lock combat camera frustum to SCENE_CONFIG.camera.frustumSize (36)
-      this.cameraRig.clearCinematicOverride();
-      this.cameraRig.setZoomFrustum(SCENE_CONFIG.camera.frustumSize, false);
+      const keepCustomIntroCam =
+        nextState === 'COUNTDOWN' &&
+        this.activeMode.isCustomIntroCameraOverrideActive();
+      if (!keepCustomIntroCam) {
+        this.cameraRig.clearCinematicOverride();
+        this.cameraRig.setZoomFrustum(SCENE_CONFIG.camera.frustumSize, false);
+      }
       this.ground.cursorReticle.visible = isPlaying;
       this.obstacleManager.group.visible = true;
       this.activeMode.syncVisibility(nextState);
@@ -611,6 +640,10 @@ export class GameEngine {
     this.majorCategory = 'pvp';
     this.gameMode = 'tdm';
     this.switchActiveMode(subMode);
+    if (subMode === 'assault') {
+      this.enemyManager.setTdmTeamSize(6);
+      this.enemyManager.setPlayerTeam(this.getPlayerTeam());
+    }
     this.emitTelemetry();
   }
 
@@ -789,6 +822,59 @@ export class GameEngine {
    */
   public shouldPlayBossIntroBeforeCountdown(): boolean {
     return this.activeMode.modeKey === 'boss';
+  }
+
+  /**
+   * [Phase 100-B2] Returns true when the active mode runs its dedicated 4.5s hybrid tactical intro
+   * instead of the standard 3.0s orbital drop-in countdown.
+   */
+  public shouldUseAssaultIntroSequence(): boolean {
+    return this.activeMode.usesCustomCountdownIntro();
+  }
+
+  public isCustomIntroActive(): boolean {
+    return this.activeMode.isCustomIntroActive();
+  }
+
+  public skipCustomIntroCamera(): boolean {
+    return this.activeMode.skipCustomIntroCamera();
+  }
+
+  /**
+   * [Phase 100-B2] Starts the 4.5s Domination: Assault tactical recon flyover + turret reveal +
+   * abreast squadron booster launch without orbital drop-in.
+   */
+  public beginAssaultIntroSequence(): void {
+    this.input.resetTriggersAndKeys();
+    this.bulletPool.releaseAll();
+    this.particlePool.releaseAll();
+    this.hudOverlay.clearAllUnitBars();
+
+    if (this.obstacleManager.obstacles.length === 0) {
+      this.obstacleManager.generateObstacles(this.mapType, this.gameMode, false);
+    }
+    this.obstacleManager.group.visible = true;
+
+    const playerTeam = this.getPlayerTeam();
+    this.playerMech.setTeam(playerTeam);
+    this.enemyManager.setPlayerTeam(playerTeam);
+    this.playerMech.callsign = 'Vanguard_YOU';
+    this.playerMech.getLeftWeapon().attackerName = this.playerMech.callsign;
+    this.playerMech.getRightWeapon().attackerName = this.playerMech.callsign;
+
+    const spawnPos = this.activeMode.getPlayerSpawnPosition();
+    this.playerMech.rootGroup.visible = true;
+    this.playerMech.resetForDeployment(spawnPos);
+
+    this.activeMode.beginCustomCountdownIntro();
+
+    this.xrayOcclusionTimer = this.xrayOcclusionInterval;
+    this.pointerScreenX = this.viewportWidth * 0.5;
+    this.pointerScreenY = this.viewportHeight * 0.35;
+    _ndcPointer.set(0, 0.3);
+    this.hasPointerMoved = true;
+    this.updateRaycasterHit();
+    this.emitTelemetry();
   }
 
   private completePlayerRespawn = (respawnPos: THREE.Vector3): void => {
@@ -1449,6 +1535,11 @@ export class GameEngine {
     this.pointerScreenY = THREE.MathUtils.clamp(this.pointerScreenY, 0, nextH);
     this.renderer.setPixelRatio(pixelRatio);
     this.cameraRig.handleResize(nextW, nextH);
+    const resizedViewBounds = this.cameraRig.getCombatViewHalfExtents();
+    syncPvpBotVisionBounds(
+      resizedViewBounds.halfWidth,
+      resizedViewBounds.halfDepth
+    );
     this.renderer.setSize(nextW, nextH);
     this.hudOverlay.handleViewportResize(nextW, nextH);
     if (this.gameState === 'PLAYING') {
@@ -1669,6 +1760,7 @@ export class GameEngine {
       dominationZones: modeTel.dominationZones,
       isDominationLockdown: modeTel.isDominationLockdown,
       dominationLockdownBannerTimer: modeTel.dominationLockdownBannerTimer,
+      assault: modeTel.assault ?? null,
       isBossArena: modeTel.isBossArena,
       isBossZoneTransitioning: modeTel.isBossZoneTransitioning,
       bossActive: modeTel.bossActive,
@@ -2093,22 +2185,25 @@ export class GameEngine {
         this.completeBossIntroSequence();
       }
     } else if (this.gameState === 'COUNTDOWN') {
-      // [Phase 85 Requirement 2 & 3] During 3-second COUNTDOWN:
-      // Lock player controls, AI combat, and match timers while animating high-altitude reverse-thruster drop-in,
-      // hydraulic landing compression, ground dust shockwave rings, and forward-facing Ready Stances at 60fps.
-      this.playerMech.updateCountdownReadyStance(
-        dt,
-        this.particlePool,
-        this.handleCameraShake,
-        true
-      );
-      this.enemyManager.updateCountdownUnits(
-        dt,
-        this.particlePool,
-        this.handleCameraShake
-      );
-      this.enemyManager.updateBossShockwaveEffect(dt);
-      this.particlePool.update(dt);
+      if (this.activeMode.isCustomIntroActive()) {
+        // [Phase 100-B2] Assault 4.5s Hybrid Intro drives ground squadron launch & structure reveal
+        this.particlePool.update(dt);
+      } else {
+        // [Phase 85 Requirement 2 & 3] Standard 3-second COUNTDOWN orbital drop-in
+        this.playerMech.updateCountdownReadyStance(
+          dt,
+          this.particlePool,
+          this.handleCameraShake,
+          true
+        );
+        this.enemyManager.updateCountdownUnits(
+          dt,
+          this.particlePool,
+          this.handleCameraShake
+        );
+        this.enemyManager.updateBossShockwaveEffect(dt);
+        this.particlePool.update(dt);
+      }
     } else {
       const isShowcase =
         this.gameState === 'TITLE' ||
@@ -2122,8 +2217,11 @@ export class GameEngine {
       }
     }
 
-    // 8. Camera smoothly tracks Player Mech root position (or Boss landing pad during BOSS_INTRO)
-    if (this.gameState !== 'BOSS_INTRO') {
+    // 8. Camera smoothly tracks Player Mech root position (or Boss/Assault Intro cinematic rail)
+    const customIntroDrivingCam =
+      this.gameState === 'COUNTDOWN' &&
+      this.activeMode.isCustomIntroCameraOverrideActive();
+    if (this.gameState !== 'BOSS_INTRO' && !customIntroDrivingCam) {
       const isPreviewState =
         this.gameState === 'TITLE' ||
         this.gameState === 'CATEGORY_SELECT' ||
@@ -2141,12 +2239,20 @@ export class GameEngine {
     // [Phase 76 Requirement 1] Update 0.1s throttled camera-to-unit obstacle occlusion X-Ray visibility
     this.updateXRayOcclusion(dt, obstacles);
 
-    // Keep Low-Angle Slanted Directional Shadow Frustum centered on Boss (during BOSS_INTRO) or Player Mech
+    // Keep Low-Angle Slanted Directional Shadow Frustum centered on Boss / Assault Intro focal sector / Player Mech
     const activeLightPos = MAP_PRESETS[this.mapType].lighting.keyLight.position;
     const introBoss =
       this.gameState === 'BOSS_INTRO' ? this.enemyManager.getActiveBoss() : null;
-    const shadowAnchorX = introBoss ? introBoss.mesh.position.x : mechPos.x;
-    const shadowAnchorZ = introBoss ? introBoss.mesh.position.z : mechPos.z;
+    const shadowAnchorX = introBoss
+      ? introBoss.mesh.position.x
+      : customIntroDrivingCam
+      ? this.cameraRig.camera.position.x
+      : mechPos.x;
+    const shadowAnchorZ = introBoss
+      ? introBoss.mesh.position.z
+      : customIntroDrivingCam
+      ? this.cameraRig.camera.position.z
+      : mechPos.z;
     this.lightingRig.keyLight.position.set(
       shadowAnchorX + activeLightPos[0],
       activeLightPos[1],
@@ -2182,7 +2288,8 @@ export class GameEngine {
         activeWave,
         this.activeMode.getMinimapRepairStations(),
         this.pvpSubMode,
-        this.activeMode.getMinimapDominationZones()
+        this.activeMode.getMinimapDominationZones(),
+        this.activeMode.getMinimapAssaultSnapshot()
       );
     }
 

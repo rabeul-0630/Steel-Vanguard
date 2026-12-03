@@ -34,7 +34,74 @@ import type { IsometricCameraRig } from '../core/IsometricCameraRig';
 import type { CombatHudOverlay, GameState } from '../ui/CombatHudOverlay';
 import type { INetworkTransport } from '../net/NetworkTransport';
 
-export type ActiveModeKey = 'tdm' | 'domination' | 'survival' | 'boss';
+export type ActiveModeKey = 'tdm' | 'domination' | 'assault' | 'survival' | 'boss';
+
+export interface AssaultTurretSnapshot {
+  readonly slotIndex: 0 | 1 | 2;
+  readonly faction: 'corporate' | 'mercenary';
+  readonly x: number;
+  readonly z: number;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly state: 'RETRACTED' | 'ACTIVE' | 'DESTROYED_REPAIRING';
+  readonly repairProgress: number;
+  readonly repairRemainingSec: number;
+}
+
+export interface AssaultBaseSnapshot {
+  readonly faction: 'corporate' | 'mercenary';
+  readonly x: number;
+  readonly z: number;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly powerTier: 0 | 1 | 2 | 3;
+  readonly isDestroyed: boolean;
+  readonly turrets: readonly AssaultTurretSnapshot[];
+}
+
+export interface AssaultPowerPlantSnapshot {
+  readonly id: 'A' | 'B' | 'C';
+  readonly x: number;
+  readonly z: number;
+  readonly owner: 'neutral' | 'corporate' | 'mercenary';
+  readonly captureProgress: number; // -100 (mercenary) .. 0 .. +100 (corporate)
+  readonly isContested: boolean;
+  readonly isLocked: boolean;
+}
+
+export interface AssaultIntroTelemetrySnapshot {
+  readonly active: boolean;
+  readonly elapsed: number;
+  readonly duration: number;
+  readonly phase: 1 | 2 | 3;
+  readonly cameraSkipped: boolean;
+  readonly targetLockVisible: boolean;
+  readonly targetScreenX: number;
+  readonly targetScreenY: number;
+  readonly targetLockProgress: number;
+  readonly countdownStep: '3' | '2' | '1' | 'ENGAGE' | null;
+  readonly remainingSec: number;
+}
+
+export interface AssaultTelemetrySnapshot {
+  readonly corporateBase: AssaultBaseSnapshot;
+  readonly mercenaryBase: AssaultBaseSnapshot;
+  readonly powerPlants: readonly AssaultPowerPlantSnapshot[];
+  readonly overchargeFaction: 'corporate' | 'mercenary' | null;
+  readonly overchargePhase: 'IDLE' | 'CHARGING' | 'COOLDOWN';
+  readonly overchargeTimeRemaining: number;
+  readonly overchargeProgress: number;
+  readonly activeAlertKey: string | null;
+  readonly activeAlertTone: 'info' | 'warning' | 'critical';
+  readonly baseDestroyedVictory: boolean;
+  readonly intro: AssaultIntroTelemetrySnapshot | null;
+}
+
+export interface AssaultMinimapSnapshot {
+  readonly corporateBase: AssaultBaseSnapshot;
+  readonly mercenaryBase: AssaultBaseSnapshot;
+  readonly powerPlants: readonly AssaultPowerPlantSnapshot[];
+}
 export type MatchResultCode = 'BLUE' | 'RED' | 'DRAW' | null;
 export type BossStagingPhase =
   | 'NONE'
@@ -109,6 +176,7 @@ export interface ModeTelemetrySnapshot {
   readonly bossPrepReadyCount: number;
   readonly bossPrepTotalPlayers: number;
   readonly isPlayerBossPrepReady: boolean;
+  readonly assault?: AssaultTelemetrySnapshot | null;
 }
 
 /**
@@ -192,12 +260,20 @@ export interface IGameMode {
   /** [Phase 90] Called when Boss Intro sequence completes to arm Active Boss Combat state. */
   onBossIntroCompleted(): void;
 
+  /** [Phase 100-B2] Mode-exclusive hybrid intro sequence hooks (no-op outside Assault). */
+  usesCustomCountdownIntro(): boolean;
+  isCustomIntroActive(): boolean;
+  isCustomIntroCameraOverrideActive(): boolean;
+  beginCustomCountdownIntro(): void;
+  skipCustomIntroCamera(): boolean;
+
   /** Enforces mode-specific team size constraints (e.g., 6v6/7v7 only in Domination). */
   validateTeamSize(size: number): number;
 
   /** Minimap data providers (return empty arrays for inactive systems). */
   getMinimapRepairStations(): readonly RepairStationEntity[];
   getMinimapDominationZones(): readonly DominationZoneEntity[];
+  getMinimapAssaultSnapshot(): AssaultMinimapSnapshot | null;
 
   /** Telemetry snapshot for React HUD. */
   getTelemetry(activeEnemyCount: number): ModeTelemetrySnapshot;
@@ -280,6 +356,26 @@ export abstract class BaseGameMode implements IGameMode {
     // Default no-op for non-boss modes
   }
 
+  public usesCustomCountdownIntro(): boolean {
+    return false;
+  }
+
+  public isCustomIntroActive(): boolean {
+    return false;
+  }
+
+  public isCustomIntroCameraOverrideActive(): boolean {
+    return false;
+  }
+
+  public beginCustomCountdownIntro(): void {
+    // Default no-op for modes using standard orbital drop countdown
+  }
+
+  public skipCustomIntroCamera(): boolean {
+    return false;
+  }
+
   public validateTeamSize(size: number): number {
     return Math.max(5, Math.min(8, Math.round(size)));
   }
@@ -290,6 +386,10 @@ export abstract class BaseGameMode implements IGameMode {
 
   public getMinimapDominationZones(): readonly DominationZoneEntity[] {
     return EMPTY_DOMINATION_ZONES;
+  }
+
+  public getMinimapAssaultSnapshot(): AssaultMinimapSnapshot | null {
+    return null;
   }
 
   protected clearRespawnFlags(): void {

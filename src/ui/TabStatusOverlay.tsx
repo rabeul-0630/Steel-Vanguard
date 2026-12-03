@@ -66,6 +66,8 @@ export function TabStatusOverlay({
 
   const isPvp = snapshot.gameMode === 'tdm';
   const isDomination = isPvp && snapshot.pvpSubMode === 'domination';
+  const isAssault = isPvp && snapshot.pvpSubMode === 'assault';
+  const showCapturesColumn = isDomination || isAssault;
 
   const { blueRows, redRows } = useMemo(() => {
     const blue: CombatStatsEntry[] = [];
@@ -278,7 +280,7 @@ export function TabStatusOverlay({
         {/* Column Header */}
         <div
           className={`grid ${
-            isDomination
+            showCapturesColumn
               ? 'grid-cols-[1.5fr_1.05fr_0.95fr_0.5fr_0.75fr]'
               : 'grid-cols-[1.6fr_1.1fr_1.0fr_0.8fr]'
           } gap-2 px-3 py-1.5 text-[10px] font-mono-tabular font-bold tracking-[0.12em] text-slate-400 bg-[#050810] border-b border-slate-800`}
@@ -286,7 +288,7 @@ export function TabStatusOverlay({
           <span>{t('tab_col_callsign')}</span>
           <span>{t('tab_col_frame')}</span>
           <span className="text-center">{t('tab_col_kda')}</span>
-          {isDomination && (
+          {showCapturesColumn && (
             <span className="text-center">{t('tab_col_captures')}</span>
           )}
           <span className="text-right">{t('tab_col_score')}</span>
@@ -300,7 +302,7 @@ export function TabStatusOverlay({
               <div
                 key={entry.callsign}
                 className={`grid ${
-                  isDomination
+                  showCapturesColumn
                     ? 'grid-cols-[1.5fr_1.05fr_0.95fr_0.5fr_0.75fr]'
                     : 'grid-cols-[1.6fr_1.1fr_1.0fr_0.8fr]'
                 } gap-2 px-3 py-2 items-center text-xs font-mono-tabular ${
@@ -332,7 +334,7 @@ export function TabStatusOverlay({
                   {entry.assists}
                 </span>
 
-                {isDomination && (
+                {showCapturesColumn && (
                   <span className="text-center text-amber-300 font-bold">
                     {entry.captures}
                   </span>
@@ -359,7 +361,11 @@ export function TabStatusOverlay({
               {t('tab_overlay_title_pvp')}
             </span>
             <span className="text-xs font-mono-tabular font-bold text-cyan-300 tracking-wider">
-              {isDomination ? t('mode_domination') : t('mode_tdm')}
+              {isAssault
+                ? t('mode_assault')
+                : isDomination
+                ? t('mode_domination')
+                : t('mode_tdm')}
             </span>
             <span className="text-xs font-mono-tabular text-slate-400">
               {t(`map_${snapshot.mapType}`)}
@@ -370,9 +376,11 @@ export function TabStatusOverlay({
             <span className="text-sm font-extrabold text-amber-300 tracking-widest">
               {formatClock(snapshot.tdmTimeRemaining)}
             </span>
-            <span className="text-xs text-slate-400">
-              TARGET {snapshot.tdmTargetScore}
-            </span>
+            {!isAssault && (
+              <span className="text-xs text-slate-400">
+                TARGET {snapshot.tdmTargetScore}
+              </span>
+            )}
             <span className="text-[11px] font-bold tracking-[0.14em] text-slate-400">
               [{t('tab_close_hint')}]
             </span>
@@ -421,6 +429,69 @@ export function TabStatusOverlay({
                     </span>
                     <span className="text-[11px] font-bold">{statusText}</span>
                     {zone.isLocked && <Lock className="w-3 h-3 text-amber-300" />}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Assault-Only Power Plant Grid & Base Integrity Bar */}
+        {isAssault && snapshot.assault && (
+          <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-2.5 bg-[#070c16] border-b border-slate-800 font-mono-tabular">
+            <div className="flex items-center gap-3 text-xs">
+              <span className="font-bold text-sky-300">
+                {t('hud_assault_base_corp')}:{' '}
+                {snapshot.assault.corporateBase.hp.toLocaleString()}
+              </span>
+              <span className="text-slate-600">|</span>
+              <span className="font-bold text-rose-300">
+                {t('hud_assault_base_merc')}:{' '}
+                {snapshot.assault.mercenaryBase.hp.toLocaleString()}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              <span className="text-[10px] font-bold tracking-[0.14em] text-slate-400">
+                {t('tab_assault_plants_header')}
+              </span>
+              {snapshot.assault.powerPlants.map((plant) => {
+                const absProgress = Math.min(
+                  100,
+                  Math.round(Math.abs(plant.captureProgress))
+                );
+                const plantStyle = plant.isLocked
+                  ? 'border-rose-500 bg-rose-950/65 text-rose-200'
+                  : plant.isContested
+                  ? 'border-amber-400 bg-amber-950/55 text-amber-300 animate-pulse'
+                  : plant.owner === 'corporate'
+                  ? 'border-sky-400 bg-sky-950/50 text-sky-300'
+                  : plant.owner === 'mercenary'
+                  ? 'border-orange-500 bg-orange-950/50 text-orange-300'
+                  : 'border-slate-600 bg-slate-900/70 text-slate-300';
+
+                const statusText = plant.isLocked
+                  ? t('tab_dom_zone_locked')
+                  : plant.isContested
+                  ? t('tab_dom_zone_contested')
+                  : plant.owner === 'corporate'
+                  ? t('faction_corporate_name')
+                  : plant.owner === 'mercenary'
+                  ? t('faction_mercenary_name')
+                  : `${t('tab_dom_zone_neutral')} ${absProgress}%`;
+
+                return (
+                  <div
+                    key={plant.id}
+                    className={`flex items-center gap-1.5 px-2.5 py-1 border text-xs ${plantStyle}`}
+                  >
+                    <span className="font-display font-extrabold">
+                      [{plant.id}]
+                    </span>
+                    <span className="text-[11px] font-bold">{statusText}</span>
+                    {plant.isLocked && (
+                      <Lock className="w-3 h-3 text-rose-300" />
+                    )}
                   </div>
                 );
               })}

@@ -91,6 +91,8 @@ export function MatchResultOverlay({
 }: MatchResultOverlayProps) {
   const isPvp = telemetry.gameMode === 'tdm';
   const isDomination = isPvp && telemetry.pvpSubMode === 'domination';
+  const isAssault = isPvp && telemetry.pvpSubMode === 'assault';
+  const showCapturesColumn = isDomination || isAssault;
 
   const { blueRows, redRows, mvp, smvp } = useMemo(() => {
     if (!isPvp) {
@@ -176,7 +178,7 @@ export function MatchResultOverlay({
 
           <div
             className={`grid ${
-              isDomination
+              showCapturesColumn
                 ? 'grid-cols-[1.55fr_0.95fr_0.9fr_0.48fr_0.75fr]'
                 : 'grid-cols-[1.65fr_1.0fr_0.95fr_0.8fr]'
             } gap-2 px-3 py-1.5 text-[10px] font-mono-tabular font-bold tracking-[0.12em] text-slate-400 bg-[#050810] border-b border-slate-800`}
@@ -184,7 +186,7 @@ export function MatchResultOverlay({
             <span>{t('tab_col_callsign')}</span>
             <span>{t('tab_col_frame')}</span>
             <span className="text-center">{t('tab_col_kda')}</span>
-            {isDomination && (
+            {showCapturesColumn && (
               <span className="text-center">{t('tab_col_captures')}</span>
             )}
             <span className="text-right">{t('tab_col_score')}</span>
@@ -198,7 +200,7 @@ export function MatchResultOverlay({
                 <div
                   key={entry.callsign}
                   className={`grid ${
-                    isDomination
+                    showCapturesColumn
                       ? 'grid-cols-[1.55fr_0.95fr_0.9fr_0.48fr_0.75fr]'
                       : 'grid-cols-[1.65fr_1.0fr_0.95fr_0.8fr]'
                   } gap-2 px-3 py-1.5 items-center text-xs font-mono-tabular ${
@@ -240,7 +242,7 @@ export function MatchResultOverlay({
                     {entry.assists}
                   </span>
 
-                  {isDomination && (
+                  {showCapturesColumn && (
                     <span className="text-center text-amber-300 font-bold">
                       {entry.captures}
                     </span>
@@ -265,7 +267,9 @@ export function MatchResultOverlay({
         <div className="flex flex-col md:flex-row items-center justify-between gap-3 pb-3 border-b border-slate-800">
           <div className="flex flex-col items-center md:items-start gap-1">
             <span className="text-[11px] font-mono-tabular font-extrabold tracking-[0.22em] text-slate-400">
-              {isDomination
+              {isAssault
+                ? t('result_assault_report_badge')
+                : isDomination
                 ? t('result_domination_report_badge')
                 : t('result_tdm_report_badge')}
             </span>
@@ -280,8 +284,12 @@ export function MatchResultOverlay({
               </span>
             </div>
             <p className="text-xs text-slate-300 font-mono-tabular">
-              {telemetry.blueTeamScore >= telemetry.tdmTargetScore ||
-              telemetry.redTeamScore >= telemetry.tdmTargetScore
+              {isAssault
+                ? telemetry.assault?.baseDestroyedVictory
+                  ? t('result_assault_base_destroyed_desc')
+                  : t('result_assault_time_expired_desc')
+                : telemetry.blueTeamScore >= telemetry.tdmTargetScore ||
+                  telemetry.redTeamScore >= telemetry.tdmTargetScore
                 ? `${
                     isDomination
                       ? t('result_domination_target_reached_desc')
@@ -291,14 +299,16 @@ export function MatchResultOverlay({
             </p>
           </div>
 
-          {/* Final Faction Score Counter */}
+          {/* Final Faction Score / Base Integrity Counter */}
           <div className="flex items-center gap-4 bg-[#090f1b] border border-slate-700/80 px-5 py-2.5 font-mono-tabular">
             <div className="flex flex-col items-center">
               <span className="text-[10px] font-extrabold tracking-widest text-sky-400">
-                {t('faction_corporate_name')}
+                {isAssault ? t('hud_assault_base_corp') : t('faction_corporate_name')}
               </span>
               <span className="font-display text-2xl font-extrabold text-white">
-                {telemetry.blueTeamScore}
+                {isAssault && telemetry.assault
+                  ? telemetry.assault.corporateBase.hp.toLocaleString()
+                  : telemetry.blueTeamScore}
               </span>
             </div>
             <span className="text-slate-600 font-display font-extrabold text-lg">
@@ -306,10 +316,12 @@ export function MatchResultOverlay({
             </span>
             <div className="flex flex-col items-center">
               <span className="text-[10px] font-extrabold tracking-widest text-rose-400">
-                {t('faction_mercenary_name')}
+                {isAssault ? t('hud_assault_base_merc') : t('faction_mercenary_name')}
               </span>
               <span className="font-display text-2xl font-extrabold text-white">
-                {telemetry.redTeamScore}
+                {isAssault && telemetry.assault
+                  ? telemetry.assault.mercenaryBase.hp.toLocaleString()
+                  : telemetry.redTeamScore}
               </span>
             </div>
           </div>
@@ -352,7 +364,7 @@ export function MatchResultOverlay({
                   </span>
                   <span className="text-[11px] text-slate-300">
                     {mvp.kills}K / {mvp.deaths}D / {mvp.assists}A
-                    {isDomination ? ` · ${mvp.captures}C` : ''}
+                    {showCapturesColumn ? ` · ${mvp.captures}C` : ''}
                   </span>
                 </div>
               </div>
@@ -392,7 +404,7 @@ export function MatchResultOverlay({
                   </span>
                   <span className="text-[11px] text-slate-300">
                     {smvp.kills}K / {smvp.deaths}D / {smvp.assists}A
-                    {isDomination ? ` · ${smvp.captures}C` : ''}
+                    {showCapturesColumn ? ` · ${smvp.captures}C` : ''}
                   </span>
                 </div>
               </div>

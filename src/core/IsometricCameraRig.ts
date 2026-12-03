@@ -256,6 +256,31 @@ export class IsometricCameraRig {
     return this.targetFrustumSize;
   }
 
+  /**
+   * Computes the exact ground-plane (y = 0) visible half-extents of the locked combat
+   * OrthographicCamera along screen-horizontal `(dx - dz)/sqrt(2)` and screen-vertical
+   * `(dx + dz)/sqrt(2)` axes for the current viewport aspect ratio.
+   */
+  public getCombatViewHalfExtents(): {
+    halfWidth: number;
+    halfDepth: number;
+    maxCornerRadius: number;
+  } {
+    const frustum = this.config.frustumSize;
+    const clampedAspect = THREE.MathUtils.clamp(this.aspect, 0.9, 2.2);
+    const [ox, oy, oz] = this.config.isoOffset;
+    const camDist = Math.hypot(ox, oy, oz);
+    const sinElevation = camDist > 0.001 ? Math.abs(oy) / camDist : 0.64124;
+
+    const halfWidth = (frustum * clampedAspect) / 2;
+    const halfDepth = frustum / 2 / Math.max(0.1, sinElevation);
+    return {
+      halfWidth,
+      halfDepth,
+      maxCornerRadius: Math.hypot(halfWidth, halfDepth),
+    };
+  }
+
   public handleResize(width: number, height: number): void {
     this.aspect = width / Math.max(1, height);
     this.applyFrustum();

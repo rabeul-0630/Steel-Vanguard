@@ -28,7 +28,7 @@ import {
   getSharedFactionCamoMaterials,
   collectCamoSlotMeshes,
   enableShadowsOnHierarchy,
-} from './MechProceduralModels';
+} from './MechModelShared';
 
 // =====================================================================================
 // Shared Geometry & Static Mercenary PBR Material Cache (Zero Duplicate GPU Allocations)

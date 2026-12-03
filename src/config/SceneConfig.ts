@@ -7,7 +7,7 @@
 export type MapType = 'urban' | 'desert';
 export type GameMode = 'survival' | 'tdm';
 export type MajorModeCategory = 'pvp' | 'pve';
-export type PvpSubMode = 'tdm' | 'domination';
+export type PvpSubMode = 'tdm' | 'domination' | 'assault';
 export type PveSubMode = 'solo' | 'multiplayer' | 'boss';
 export type TeamId = 'blue' | 'red';
 export type FactionId = 'corporate' | 'mercenary';

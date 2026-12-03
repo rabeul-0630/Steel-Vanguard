@@ -18,6 +18,7 @@ import { Enemy } from '../entities/enemies/Enemy';
 import { ObstacleEntity } from '../world/ObstacleManager';
 import type { RepairStationEntity } from '../world/RepairStationManager';
 import type { DominationZoneEntity } from '../world/DominationManager';
+import type { AssaultMinimapSnapshot } from '../modes/BaseGameMode';
 import { WeaponTelemetryState } from '../entities/weapons/BaseWeapon';
 import { WeaponType } from '../config/WeaponConfig';
 import { FactionId, GameMode, MapType, PvpSubMode } from '../config/SceneConfig';
@@ -437,7 +438,8 @@ export class CombatHudOverlay {
     repairStations: readonly RepairStationEntity[] = [],
     pvpSubMode: PvpSubMode = 'tdm',
     dominationZones: readonly DominationZoneEntity[] = [],
-    elapsedTime = 0
+    elapsedTime = 0,
+    assaultSnapshot: AssaultMinimapSnapshot | null = null
   ): void {
     const ctx = this.minimapCtx;
     const size = MINIMAP_SIZE_PX;
@@ -486,7 +488,9 @@ export class CombatHudOverlay {
     ctx.textAlign = 'center';
     ctx.fillText(
       gameMode === 'tdm'
-        ? pvpSubMode === 'domination'
+        ? pvpSubMode === 'assault'
+          ? t('hud_minimap_assault_tag')
+          : pvpSubMode === 'domination'
           ? t('hud_minimap_canvas_domination')
           : t('hud_minimap_canvas_tdm')
         : t('hud_minimap_canvas_survival'),
@@ -680,6 +684,199 @@ export class CombatHudOverlay {
         ctx.textBaseline = 'middle';
         ctx.fillStyle = zone.isLocked ? '#fde68a' : '#ffffff';
         ctx.fillText(zone.id, 0, 0.5);
+        ctx.restore();
+      }
+    }
+
+    // 3.7. [Phase 100-B] Domination: Assault — Power Plants A/B/C, Command Bases, & 6 Defense Turrets
+    if (
+      gameMode === 'tdm' &&
+      pvpSubMode === 'assault' &&
+      assaultSnapshot
+    ) {
+      const pulse = 0.5 + 0.5 * Math.sin(elapsedTime * 10.0);
+
+      // A) Power Plants A / B / C
+      for (let i = 0; i < assaultSnapshot.powerPlants.length; i++) {
+        const plant = assaultSnapshot.powerPlants[i];
+        const zx = half + plant.x * scale;
+        const zy = half + plant.z * scale;
+        const zoneRadiusPx = Math.max(13.0, 9.5 * scale * 1.38);
+
+        let strokeColor = '#cbd5e1';
+        let fillColor = 'rgba(203, 213, 225, 0.18)';
+        let badgeBg = 'rgba(15, 23, 42, 0.94)';
+
+        if (plant.isLocked) {
+          strokeColor = '#ef4444';
+          fillColor = `rgba(239, 68, 68, ${(0.22 + pulse * 0.16).toFixed(2)})`;
+          badgeBg = 'rgba(69, 10, 10, 0.96)';
+        } else if (plant.isContested) {
+          strokeColor = '#facc15';
+          fillColor = `rgba(250, 204, 21, ${(0.18 + pulse * 0.25).toFixed(2)})`;
+          badgeBg = 'rgba(66, 32, 6, 0.95)';
+        } else if (plant.owner === 'corporate') {
+          strokeColor = '#38bdf8';
+          fillColor = 'rgba(56, 189, 248, 0.25)';
+          badgeBg = 'rgba(7, 42, 68, 0.94)';
+        } else if (plant.owner === 'mercenary') {
+          strokeColor = '#f97316';
+          fillColor = 'rgba(249, 115, 22, 0.25)';
+          badgeBg = 'rgba(67, 20, 7, 0.94)';
+        }
+
+        ctx.fillStyle = fillColor;
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = plant.isLocked ? 2.4 : 2.0;
+        ctx.beginPath();
+        ctx.arc(zx, zy, zoneRadiusPx, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        const absProg = Math.abs(plant.captureProgress) / 100;
+        if (!plant.isLocked && absProg > 0.02 && absProg < 0.99) {
+          ctx.strokeStyle = plant.isContested
+            ? '#facc15'
+            : plant.captureProgress > 0
+            ? '#38bdf8'
+            : '#f97316';
+          ctx.lineWidth = 3.2;
+          ctx.beginPath();
+          ctx.arc(
+            zx,
+            zy,
+            zoneRadiusPx + 3.0,
+            -Math.PI / 2,
+            -Math.PI / 2 + Math.PI * 2 * absProg
+          );
+          ctx.stroke();
+        }
+
+        if (plant.isLocked) {
+          ctx.save();
+          ctx.setLineDash([4, 3]);
+          ctx.strokeStyle = '#fca5a5';
+          ctx.lineWidth = 1.9;
+          ctx.beginPath();
+          ctx.arc(zx, zy, zoneRadiusPx + 3.8, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        ctx.save();
+        ctx.translate(zx, zy);
+        ctx.rotate(-Math.PI / 4);
+        ctx.fillStyle = badgeBg;
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(0, 0, 9.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.font = '900 12px monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = plant.isLocked ? '#fecaca' : '#ffffff';
+        ctx.fillText(plant.id, 0, 0.5);
+        ctx.restore();
+      }
+
+      // B) Command Bases (2 Large Fortress Icons + Live HP Arcs) & Defense Turrets (6 Status Dots)
+      const bases = [assaultSnapshot.corporateBase, assaultSnapshot.mercenaryBase];
+      for (let b = 0; b < bases.length; b++) {
+        const base = bases[b];
+        const bx = half + base.x * scale;
+        const by = half + base.z * scale;
+        const isCorp = base.faction === 'corporate';
+        const mainColor = isCorp ? '#38bdf8' : '#f97316';
+        const fillCol = base.isDestroyed
+          ? 'rgba(127, 29, 29, 0.7)'
+          : isCorp
+          ? 'rgba(14, 116, 144, 0.85)'
+          : 'rgba(154, 52, 18, 0.85)';
+
+        // Turret perimeter dots first
+        for (let tIdx = 0; tIdx < base.turrets.length; tIdx++) {
+          const tr = base.turrets[tIdx];
+          const tx = half + tr.x * scale;
+          const ty = half + tr.z * scale;
+
+          if (tr.state === 'ACTIVE') {
+            ctx.fillStyle = mainColor;
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.arc(tx, ty, 5.2, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          } else if (tr.state === 'DESTROYED_REPAIRING') {
+            ctx.fillStyle = pulse > 0.5 ? '#f59e0b' : '#78350f';
+            ctx.strokeStyle = '#fde68a';
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.arc(tx, ty, 4.6, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+
+            // Mini repair progress ring
+            ctx.strokeStyle = '#fbbf24';
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            ctx.arc(
+              tx,
+              ty,
+              7.2,
+              -Math.PI / 2,
+              -Math.PI / 2 + Math.PI * 2 * tr.repairProgress
+            );
+            ctx.stroke();
+          } else {
+            // RETRACTED
+            ctx.fillStyle = 'rgba(30, 41, 59, 0.85)';
+            ctx.strokeStyle = 'rgba(148, 163, 184, 0.75)';
+            ctx.lineWidth = 1.3;
+            ctx.beginPath();
+            ctx.arc(tx, ty, 4.2, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
+        }
+
+        // Command Base octagonal fortress icon
+        const baseR = 12.2;
+        ctx.save();
+        ctx.translate(bx, by);
+        ctx.beginPath();
+        for (let k = 0; k < 8; k++) {
+          const ang = (k / 8) * Math.PI * 2 + Math.PI / 8;
+          const vx = Math.cos(ang) * baseR;
+          const vy = Math.sin(ang) * baseR;
+          if (k === 0) ctx.moveTo(vx, vy);
+          else ctx.lineTo(vx, vy);
+        }
+        ctx.closePath();
+        ctx.fillStyle = fillCol;
+        ctx.fill();
+        ctx.strokeStyle = base.isDestroyed ? '#ef4444' : '#ffffff';
+        ctx.lineWidth = 2.1;
+        ctx.stroke();
+
+        // Live HP ring around fortress
+        const hpRatio = Math.max(0, Math.min(1, base.hp / Math.max(1, base.maxHp)));
+        if (!base.isDestroyed) {
+          ctx.strokeStyle = hpRatio <= 0.25 ? '#ef4444' : mainColor;
+          ctx.lineWidth = 2.8;
+          ctx.beginPath();
+          ctx.arc(
+            0,
+            0,
+            baseR + 3.8,
+            -Math.PI / 2,
+            -Math.PI / 2 + Math.PI * 2 * hpRatio
+          );
+          ctx.stroke();
+        }
         ctx.restore();
       }
     }
@@ -995,7 +1192,8 @@ export class CombatHudOverlay {
     repairStations: readonly RepairStationEntity[] = [],
     pvpSubMode: PvpSubMode = 'tdm',
     dominationZones: readonly DominationZoneEntity[] = [],
-    elapsedTime = 0
+    elapsedTime = 0,
+    assaultSnapshot: AssaultMinimapSnapshot | null = null
   ): void {
     this.drawMinimap(
       playerMech,
@@ -1006,7 +1204,8 @@ export class CombatHudOverlay {
       repairStations,
       pvpSubMode,
       dominationZones,
-      elapsedTime
+      elapsedTime,
+      assaultSnapshot
     );
   }
 
@@ -1429,7 +1628,8 @@ export class CombatHudOverlay {
     currentWave = 1,
     repairStations: readonly RepairStationEntity[] = [],
     pvpSubMode: PvpSubMode = 'tdm',
-    dominationZones: readonly DominationZoneEntity[] = []
+    dominationZones: readonly DominationZoneEntity[] = [],
+    assaultSnapshot: AssaultMinimapSnapshot | null = null
   ): void {
     const leftTelemetry = playerMech.getLeftWeapon().getTelemetry();
     const rightTelemetry = playerMech.getRightWeapon().getTelemetry();
@@ -1460,7 +1660,8 @@ export class CombatHudOverlay {
         repairStations,
         pvpSubMode,
         dominationZones,
-        elapsedTime
+        elapsedTime,
+        assaultSnapshot
       );
     }
 

@@ -205,7 +205,9 @@ export class CombatStatsTracker {
 
   private recomputeScore(entry: CombatStatsEntry): void {
     const capturePoints =
-      this.scoringSubMode === 'domination' ? entry.captures * 150 : 0;
+      this.scoringSubMode === 'domination' || this.scoringSubMode === 'assault'
+        ? entry.captures * 150
+        : 0;
     const raw =
       entry.kills * 100 +
       entry.assists * 40 +

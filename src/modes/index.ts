@@ -11,12 +11,18 @@ import {
 } from './BaseGameMode';
 import { TdmMode } from './TdmMode';
 import { DominationMode } from './DominationMode';
+import { DominationAssaultMode } from './DominationAssaultMode';
 import { SurvivalMode } from './SurvivalMode';
 import { BossBattleMode } from './BossBattleMode';
 
 export * from './BaseGameMode';
 export { TdmMode, TDM_TARGET_SCORE } from './TdmMode';
 export { DominationMode } from './DominationMode';
+export { DominationAssaultMode } from './DominationAssaultMode';
+export {
+  AssaultIntroSequence,
+  ASSAULT_INTRO_DURATION_SEC,
+} from './AssaultIntroSequence';
 export { SurvivalMode } from './SurvivalMode';
 export { BossBattleMode } from './BossBattleMode';
 
@@ -28,6 +34,8 @@ export function createGameModeController(
   switch (modeKey) {
     case 'domination':
       return new DominationMode(ctx);
+    case 'assault':
+      return new DominationAssaultMode(ctx);
     case 'boss':
       return new BossBattleMode(ctx, survivalDifficulty);
     case 'survival':

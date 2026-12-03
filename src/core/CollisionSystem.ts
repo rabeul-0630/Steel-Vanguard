@@ -57,7 +57,40 @@ function _acquireHitscanPoint(
   return pt.set(x, y, z);
 }
 
+export interface AssaultHitscanResult {
+  readonly distance: number;
+  readonly point: THREE.Vector3;
+  readonly applyHit: () => void;
+}
+
+export type AssaultHitscanHook = (
+  ray: THREE.Ray,
+  maxRange: number,
+  damage: number,
+  shooterTeam: TeamId,
+  attackerName: string
+) => AssaultHitscanResult | null;
+
+export type AssaultSplashHook = (
+  explosionCenter: THREE.Vector3,
+  splashRadius: number,
+  baseDamage: number,
+  attackerTeam: TeamId,
+  attackerName: string
+) => void;
+
 export class CollisionSystem {
+  private static assaultHitscanHook: AssaultHitscanHook | null = null;
+  private static assaultSplashHook: AssaultSplashHook | null = null;
+
+  public static setAssaultCombatHooks(
+    hitscanHook: AssaultHitscanHook | null,
+    splashHook: AssaultSplashHook | null
+  ): void {
+    this.assaultHitscanHook = hitscanHook;
+    this.assaultSplashHook = splashHook;
+  }
+
   /**
    * Predictive Swept-AABB Movement & Velocity Projection (Wall Sliding) for Bipedal Mechs.
    */
@@ -194,10 +227,11 @@ export class CollisionSystem {
     _hitscanRaycaster.far = maxRange;
 
     interface RailgunIntersection {
-      type: 'enemy' | 'player' | 'obstacle';
+      type: 'enemy' | 'player' | 'obstacle' | 'structure';
       distance: number;
       point: THREE.Vector3;
       enemy?: EnemyManager['enemies'][number];
+      onStructureHit?: () => void;
     }
 
     const intersects: RailgunIntersection[] = [];
@@ -284,6 +318,30 @@ export class CollisionSystem {
       }
     }
 
+    // 3b. [Phase 100-B] Optional Assault structure intersection (CommandBase / Active Defense Turrets)
+    if (this.assaultHitscanHook) {
+      const structHit = this.assaultHitscanHook(
+        _hitscanRaycaster.ray,
+        maxRange,
+        scaledDamage,
+        shooterTeam,
+        attackerName
+      );
+      if (structHit && structHit.distance <= maxRange) {
+        intersects.push({
+          type: 'structure',
+          distance: structHit.distance,
+          point: _acquireHitscanPoint(
+            pointPoolCursor++,
+            structHit.point.x,
+            muzzleOrigin.y,
+            structHit.point.z
+          ),
+          onStructureHit: structHit.applyHit,
+        });
+      }
+    }
+
     // 4. Sort all intersections by ascending distance from the muzzle
     intersects.sort((a, b) => a.distance - b.distance);
 
@@ -316,6 +374,13 @@ export class CollisionSystem {
         }
         particles.spawnImpactBurst(hit.point, 0x38bdf8, 3, 1.3);
         continue;
+      }
+
+      if (hit.type === 'structure') {
+        hit.onStructureHit?.();
+        _finalBeamEnd.copy(hit.point);
+        particles.spawnImpactBurst(hit.point, 0x38bdf8, 5, 1.6);
+        break;
       }
 
       if (hit.type === 'obstacle') {
@@ -436,6 +501,17 @@ export class CollisionSystem {
         );
         onCameraShake?.(0.3, 0.18);
       }
+    }
+
+    // [Phase 100-B] Optional Assault structure splash damage (CommandBase / Active Defense Turrets)
+    if (this.assaultSplashHook) {
+      this.assaultSplashHook(
+        explosionCenter,
+        splashRadius,
+        baseDamage,
+        attackerTeam,
+        attackerName
+      );
     }
   }
 
